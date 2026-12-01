@@ -1,0 +1,119 @@
+"""Graph state.
+
+Four domains, one schema:
+
+* evidence      — what the engineering tools measured
+* specialist    — what the SIE classifier decided
+* orchestrator  — what the debate concluded
+* verification  — what deterministic Python proved
+
+Reducers matter here. ``append`` is safe only for genuine logs. Anything keyed by
+an identity must merge on that key, otherwise three specialists running in the
+same superstep would append duplicate logical entries.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, TypedDict
+
+
+def append(left: list[Any] | None, right: list[Any] | None) -> list[Any]:
+    return [*(left or []), *(right or [])]
+
+
+def merge_by_id(
+    left: list[dict[str, Any]] | None, right: list[dict[str, Any]] | None
+) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    for item in left or []:
+        key = item.get("evidence_id") or item.get("proposal_id") or item.get("hypothesis_id") or str(id(item))
+        merged[key] = item
+    for item in right or []:
+        key = item.get("evidence_id") or item.get("proposal_id") or item.get("hypothesis_id") or str(id(item))
+        merged[key] = item
+    return list(merged.values())
+
+
+def merge_opinions(
+    left: list[dict[str, Any]] | None, right: list[dict[str, Any]] | None
+) -> list[dict[str, Any]]:
+    """Key on (round_number, agent_id).
+
+    A specialist re-running a round replaces its previous opinion rather than
+    stacking a second copy of it.
+    """
+    merged: dict[tuple[int, str], dict[str, Any]] = {}
+    for opinion in left or []:
+        merged[(int(opinion.get("round_number", 0)), str(opinion.get("agent_id", "")))] = opinion
+    for opinion in right or []:
+        merged[(int(opinion.get("round_number", 0)), str(opinion.get("agent_id", "")))] = opinion
+    return list(merged.values())
+
+
+class WarpTraceState(TypedDict, total=False):
+    # --- identity --------------------------------------------------------
+    run_id: str
+    run_mode: str
+    run_status: str
+    current_node: str
+
+    # --- input -----------------------------------------------------------
+    incident_text: str
+    repo_root: str
+    existing_script_paths: list[str]
+    base_sha: str | None
+    target_sha: str | None
+    training_command: str | None
+    log_path: str | None
+
+    # --- N01 -------------------------------------------------------------
+    input_validation: dict[str, Any]
+    repo_metadata: dict[str, Any]
+
+    # --- N02–N05 ---------------------------------------------------------
+    incident_text_sanitized: str
+    sanitized_log_ref: str | None
+    redaction_summary: dict[str, Any]
+    extracted_fields: dict[str, Any]
+    incident_metadata: dict[str, Any]
+    specialist_decision: dict[str, Any]
+    routing_decision: dict[str, Any]
+
+    # --- N06–N10 ---------------------------------------------------------
+    historical_matches: list[dict[str, Any]]
+    reproduction_result: dict[str, Any]
+    gpu_observations: list[dict[str, Any]]
+    training_observations: list[dict[str, Any]]
+    code_context: dict[str, Any]
+    suspect_commits: list[dict[str, Any]]
+
+    # --- N11 debate ------------------------------------------------------
+    active_role: str | None
+    opinions: Annotated[list[dict[str, Any]], merge_opinions]
+    debate_round: int
+    debate_exit_reason: str | None
+    tool_proposals: Annotated[list[dict[str, Any]], merge_by_id]
+    consensus_status: str | None
+    consensus_plan: dict[str, Any] | None
+    dissent: list[dict[str, Any]]
+    investigation_experiments: list[dict[str, Any]]
+    forged_tools: list[str]
+
+    # --- N12–N18 ---------------------------------------------------------
+    recommendations: list[dict[str, Any]]
+    repair_decision: str
+    candidate_patch: dict[str, Any] | None
+    patch_rationale: str | None
+    approval_status: str | None
+    approval_request: dict[str, Any] | None
+    worktree_id: str | None
+    applied_patch_ref: str | None
+    verification_result: dict[str, Any] | None
+    retry_decision: str | None
+    repair_attempt: int
+    final_report: dict[str, Any] | None
+
+    # --- cross-cutting ---------------------------------------------------
+    evidence_refs: Annotated[list[dict[str, Any]], merge_by_id]
+    tool_events: Annotated[list[dict[str, Any]], append]
+    errors: Annotated[list[dict[str, Any]], append]

@@ -1,0 +1,76 @@
+"""Typed shapes for model turns.
+
+These are *transport* schemas, not graph state. They exist so a malformed turn is
+rejected at the boundary instead of propagating a dict with missing keys.
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class HypothesisDraft(BaseModel):
+    hypothesis_id: str
+    claim: str
+    confidence: float = Field(ge=0.0, le=1.0)
+    supporting_observations: list[str] = Field(default_factory=list)
+    contradicting_observations: list[str] = Field(default_factory=list)
+    proposed_experiments: list[str] = Field(default_factory=list)
+
+
+class SpecialistTurn(BaseModel):
+    hypotheses: list[HypothesisDraft] = Field(default_factory=list)
+    requested_evidence: list[str] = Field(default_factory=list)
+    proposed_next_actions: list[str] = Field(default_factory=list)
+
+
+class CritiqueDraft(BaseModel):
+    target_hypothesis_id: str
+    stance: Literal["SUPPORTS", "DISPUTES", "UNDECIDED"]
+    reason: str
+    observations: list[str] = Field(default_factory=list)
+
+
+class CritiqueTurn(BaseModel):
+    critique_of_others: list[CritiqueDraft] = Field(default_factory=list)
+    revised_hypotheses: list[HypothesisDraft] = Field(default_factory=list)
+    requested_evidence: list[str] = Field(default_factory=list)
+    proposed_next_actions: list[str] = Field(default_factory=list)
+
+
+class ConsensusTurn(BaseModel):
+    status: Literal["CONSENSUS", "QUALIFIED_CONSENSUS", "UNRESOLVED"]
+    agreed_diagnosis: str | None = None
+    root_cause_hypothesis_id: str | None = None
+    supporting_observations: list[str] = Field(default_factory=list)
+    dissent: list[str] = Field(default_factory=list)
+    missing_evidence: list[str] = Field(default_factory=list)
+    next_action: Literal[
+        "EXPERIMENT",
+        "FORGE_TOOL",
+        "RECOMMEND",
+        "PROPOSE_PATCH",
+        "HUMAN_REVIEW",
+        "STOP",
+    ] = "RECOMMEND"
+    selected_experiment: str | None = None
+    experiment_overrides: dict[str, object] = Field(default_factory=dict)
+    rationale: str = ""
+
+
+class PatchTurn(BaseModel):
+    diff: str
+    changed_existing_files: list[str] = Field(default_factory=list)
+    rationale: str = ""
+
+
+__all__ = [
+    "HypothesisDraft",
+    "SpecialistTurn",
+    "CritiqueDraft",
+    "CritiqueTurn",
+    "ConsensusTurn",
+    "PatchTurn",
+]

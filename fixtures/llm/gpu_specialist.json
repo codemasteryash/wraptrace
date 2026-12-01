@@ -1,0 +1,22 @@
+{
+  "role": "gpu_specialist",
+  "model": "curated-fixture",
+  "turns": [
+    {
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "capture_profiler_trace",
+          "args": {
+            "run_id": "WT-001",
+            "duration_s": 2.0
+          },
+          "id": "gpu-c1"
+        }
+      ]
+    },
+    {
+      "content": "{\"hypotheses\": [{\"hypothesis_id\": \"H-GPU-1\", \"claim\": \"The GPU is starved by the input pipeline: with num_workers=0 and batch_size=512, each step spends about 176 ms waiting on the loader while the GPU sits near 34% utilisation.\", \"confidence\": 0.88, \"supporting_observations\": [\"gpu.telemetry\", \"gpu.profile\", \"repro.benchmark\"], \"contradicting_observations\": [], \"proposed_experiments\": [\"Re-run the same config with num_workers=4 and compare samples/sec.\"]}, {\"hypothesis_id\": \"H-GPU-2\", \"claim\": \"The GPU itself is thermally or power limited.\", \"confidence\": 0.12, \"supporting_observations\": [\"gpu.telemetry\"], \"contradicting_observations\": [\"gpu.profile\"], \"proposed_experiments\": []}], \"requested_evidence\": [], \"proposed_next_actions\": [\"Run the counterfactual with num_workers=4\"]}"
+    }
+  ]
+}

@@ -1,0 +1,603 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WarpTrace — incident console</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0a0c0f;
+    --panel: #11151a;
+    --panel-2: #0d1115;
+    --line: #232b34;
+    --line-soft: #1a2129;
+    --text: #e7eef5;
+    --muted: #8b99a7;
+    --faint: #5d6a77;
+    --accent: #7dd3fc;
+    --accent-dim: #164e63;
+    --ok: #4ade80;
+    --warn: #fbbf24;
+    --bad: #f87171;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background:
+      radial-gradient(900px 420px at 15% -10%, rgba(125, 211, 252, 0.10), transparent 60%),
+      radial-gradient(700px 360px at 95% 0%, rgba(251, 191, 36, 0.05), transparent 60%),
+      var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .topbar {
+    position: sticky; top: 0; z-index: 10;
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 16px; padding: 14px 24px;
+    border-bottom: 1px solid var(--line);
+    background: rgba(10, 12, 15, 0.82);
+    backdrop-filter: blur(12px);
+  }
+  .brand { display: flex; align-items: baseline; gap: 10px; }
+  .mark {
+    width: 10px; height: 10px; border-radius: 2px;
+    background: var(--accent); box-shadow: 0 0 18px rgba(125, 211, 252, 0.55);
+    transform: translateY(1px);
+  }
+  .brand strong { font-size: 15px; letter-spacing: 0.02em; }
+  .brand .sub { color: var(--faint); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; }
+  .health { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  .health b { color: var(--accent); font-weight: 500; }
+  main {
+    display: grid; grid-template-columns: minmax(340px, 430px) minmax(0, 1fr);
+    gap: 18px; padding: 18px 24px 40px; max-width: 1560px; margin: 0 auto;
+  }
+  .panel {
+    border: 1px solid var(--line);
+    background: linear-gradient(180deg, rgba(17, 21, 26, 0.96), rgba(13, 17, 21, 0.96));
+    border-radius: 10px; padding: 18px;
+    min-width: 0;
+  }
+  .form-panel { align-self: start; }
+  .panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+  h1 { font-size: 15px; margin: 0; letter-spacing: 0.01em; }
+  h2 { font-size: 13px; margin: 0; color: var(--muted); font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; }
+  .hint { color: var(--faint); font-size: 11px; }
+  label { display: block; margin: 0 0 12px; color: var(--muted); font-size: 12px; }
+  label span { display: block; margin-bottom: 5px; letter-spacing: 0.02em; }
+  input, textarea {
+    width: 100%; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--panel-2); color: var(--text); padding: 9px 10px;
+    font-family: var(--mono); font-size: 12.5px; line-height: 1.45;
+  }
+  textarea { resize: vertical; min-height: 132px; }
+  input:focus, textarea:focus { outline: 2px solid var(--accent-dim); outline-offset: 1px; border-color: var(--accent-dim); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .actions { display: flex; gap: 9px; flex-wrap: wrap; margin-top: 4px; }
+  button {
+    border: 1px solid var(--line); border-radius: 6px; padding: 8px 13px;
+    background: #171d24; color: var(--text); font: inherit; font-size: 12.5px;
+    cursor: pointer; transition: background 120ms ease, border-color 120ms ease, transform 120ms ease;
+  }
+  button:hover { background: #1d252e; border-color: #2f3a46; }
+  button:active { transform: translateY(1px); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .primary { background: #0e3a4a; border-color: #1b657e; color: #d9f6ff; }
+  .primary:hover { background: #12495d; border-color: #2a829f; }
+  .danger { background: #3a1518; border-color: #6b252b; color: #ffd9dc; }
+  .danger:hover { background: #4a1b1f; border-color: #8a3038; }
+  .ghost { background: transparent; }
+  .divider { height: 1px; background: var(--line-soft); margin: 18px 0; }
+  .run-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+  .run-list li {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    border: 1px solid var(--line-soft); border-radius: 6px; padding: 7px 9px;
+    font-family: var(--mono); font-size: 11.5px; cursor: pointer;
+  }
+  .run-list li:hover { border-color: #2f3a46; background: #141a20; }
+  .run-list .rid { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .run-list .rv { color: var(--faint); }
+  .badge {
+    display: inline-flex; align-items: center; gap: 7px;
+    border: 1px solid var(--line); border-radius: 999px;
+    padding: 3px 10px; font-family: var(--mono); font-size: 11px;
+    color: var(--muted); background: #0e1216; white-space: nowrap;
+  }
+  .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--faint); }
+  .badge.running { color: var(--accent); border-color: #164e63; }
+  .badge.running::before { background: var(--accent); animation: pulse 1.4s ease-in-out infinite; }
+  .badge.awaiting_approval { color: var(--warn); border-color: #5a4412; }
+  .badge.awaiting_approval::before { background: var(--warn); }
+  .badge.completed { color: var(--ok); border-color: #1d4a2d; }
+  .badge.completed::before { background: var(--ok); }
+  .badge.failed { color: var(--bad); border-color: #5a1e22; }
+  .badge.failed::before { background: var(--bad); }
+  .badge.idle::before { background: var(--faint); }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+  .meta { font-family: var(--mono); font-size: 11.5px; color: var(--muted); margin: -4px 0 14px; min-height: 18px; }
+  .meta span { color: var(--faint); }
+  .section-label {
+    color: var(--faint); font-size: 10.5px; letter-spacing: 0.12em; text-transform: uppercase;
+    margin: 16px 0 8px;
+  }
+  .timeline-wrap { margin-top: 4px; }
+  .timeline {
+    list-style: none; margin: 0; padding: 0;
+    max-height: 42vh; overflow: auto; border: 1px solid var(--line-soft); border-radius: 7px;
+    background: #0b0e12;
+  }
+  .timeline li {
+    display: grid; grid-template-columns: 138px minmax(0, 1fr); gap: 10px;
+    padding: 6px 10px; border-bottom: 1px solid #141a20;
+    font-family: var(--mono); font-size: 11.5px;
+  }
+  .timeline li:last-child { border-bottom: 0; }
+  .timeline .node { color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .timeline .msg { color: #c6d2de; overflow-wrap: anywhere; }
+  .timeline li.evidence .node { color: #a7b6c5; }
+  .timeline li.evidence .msg { color: #8fa1b1; }
+  .timeline li.error .msg { color: var(--bad); }
+  .timeline li.tool .node { color: var(--warn); }
+  .approval {
+    border: 1px solid #5a4412; border-left: 3px solid var(--warn);
+    background: rgba(251, 191, 36, 0.05); border-radius: 7px;
+    padding: 12px 14px; margin: 14px 0;
+  }
+  .approval-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+  .warn { color: var(--warn); font-weight: 600; font-size: 12.5px; letter-spacing: 0.02em; }
+  .diff {
+    margin: 0 0 10px; padding: 11px 12px; border: 1px solid var(--line-soft); border-radius: 6px;
+    background: #080a0d; color: #d7e2ec; font-family: var(--mono); font-size: 11.5px;
+    line-height: 1.55; max-height: 38vh; overflow: auto; white-space: pre;
+  }
+  .muted { color: var(--muted); font-size: 12px; }
+  .report { margin-top: 16px; border-top: 1px solid var(--line-soft); padding-top: 14px; }
+  .report-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 8px 0 14px; }
+  .stat { border: 1px solid var(--line-soft); border-radius: 6px; padding: 8px 10px; background: #0c1014; }
+  .stat .k { color: var(--faint); font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; }
+  .stat .v { font-family: var(--mono); font-size: 12.5px; margin-top: 3px; overflow-wrap: anywhere; }
+  .v.ok { color: var(--ok); } .v.bad { color: var(--bad); } .v.warn { color: var(--warn); }
+  .diagnosis { color: #c6d2de; font-size: 13px; margin: 0 0 12px; }
+  table.gates { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 11.5px; }
+  table.gates th, table.gates td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+  table.gates th { color: var(--faint); font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; font-size: 10px; }
+  table.gates td.pass { color: var(--ok); }
+  table.gates td.fail { color: var(--bad); }
+  .dissent { margin: 12px 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; }
+  .dissent li { margin-bottom: 4px; }
+  .hidden { display: none !important; }
+  .footnote { color: var(--faint); font-size: 11px; margin-top: 14px; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  @media (max-width: 980px) {
+    main { grid-template-columns: 1fr; padding: 14px; }
+    .timeline { max-height: 34vh; }
+    .report-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid2 { grid-template-columns: 1fr; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"></span>
+    <strong>WarpTrace</strong>
+    <span class="sub">incident console</span>
+  </div>
+  <div class="health" id="health">connecting to runtime…</div>
+</header>
+
+<main>
+  <section class="panel form-panel" aria-labelledby="new-title">
+    <div class="panel-head">
+      <h1 id="new-title">New investigation</h1>
+      <span class="hint">one pipeline, two provider modes</span>
+    </div>
+    <form id="run-form">
+      <label><span>Incident ID</span><input id="incident-id" autocomplete="off" spellcheck="false"></label>
+      <label><span>Incident report</span><textarea id="incident-text" spellcheck="false"></textarea></label>
+      <div class="grid2">
+        <label><span>Repository</span><input id="repo-root" autocomplete="off" spellcheck="false"></label>
+        <label><span>Training command</span><input id="training-command" autocomplete="off" spellcheck="false"></label>
+      </div>
+      <div class="actions">
+        <button type="submit" class="primary" id="start">Start run</button>
+        <button type="button" class="ghost" id="load-demo">Load demo</button>
+      </div>
+    </form>
+
+    <div class="divider"></div>
+    <div class="panel-head"><h2>Recent runs</h2><span class="hint" id="run-count"></span></div>
+    <ul class="run-list" id="run-list"></ul>
+    <p class="footnote">Runs are investigated in an isolated worktree. The repository is never patched in place.</p>
+  </section>
+
+  <section class="panel run-panel" aria-labelledby="run-title">
+    <div class="panel-head">
+      <h1 id="run-title">Run</h1>
+      <span class="badge idle" id="run-badge">idle</span>
+    </div>
+    <div class="meta" id="run-meta">No run selected.</div>
+
+    <div class="approval hidden" id="approval" role="region" aria-label="Patch approval">
+      <div class="approval-head">
+        <span class="warn">Human approval required</span>
+        <span class="muted" id="approval-files"></span>
+      </div>
+      <pre class="diff" id="approval-diff" tabindex="0"></pre>
+      <p class="muted" id="approval-rationale"></p>
+      <div class="actions">
+        <button class="primary" id="approve">Approve and verify</button>
+        <button class="danger" id="reject">Reject</button>
+      </div>
+    </div>
+
+    <div class="timeline-wrap">
+      <div class="section-label">Timeline</div>
+      <ol class="timeline" id="timeline" aria-live="polite"></ol>
+    </div>
+
+    <div class="report hidden" id="report"></div>
+  </section>
+</main>
+
+<script>
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  let source = null;
+  let currentRun = null;
+  let lastSeq = -1;
+  let lastStatus = null;
+
+  async function api(path, options = {}) {
+    const response = await fetch(path, {
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+      ...options,
+    });
+    if (!response.ok) {
+      let detail = response.statusText;
+      try {
+        const body = await response.json();
+        detail = body.detail || JSON.stringify(body);
+      } catch (_) { /* keep statusText */ }
+      throw new Error(`${response.status} ${detail}`);
+    }
+    return response.json();
+  }
+
+  function setHealth(text, ok) {
+    const node = $("health");
+    node.textContent = "";
+    const b = document.createElement("b");
+    b.textContent = ok ? "online" : "offline";
+    node.append(b, document.createTextNode(" · " + text));
+  }
+
+  function badge(status) {
+    const node = $("run-badge");
+    node.className = "badge " + (status || "idle");
+    node.textContent = (status || "idle").replaceAll("_", " ");
+  }
+
+  function meta(snap) {
+    const node = $("run-meta");
+    node.textContent = "";
+    if (!snap) { node.textContent = "No run selected."; return; }
+    const modes = snap.layer_modes || {};
+    const parts = [
+      snap.run_id,
+      snap.run_mode || "?",
+      `sie ${modes.sie || "?"}`,
+      `llm ${modes.llm || "?"}`,
+      `tools ${modes.tools || "?"}`,
+    ];
+    const budgets = snap.budgets && snap.budgets.used ? snap.budgets.used : null;
+    if (budgets) {
+      const used = Object.entries(budgets).map(([k, v]) => `${k} ${v}`).join(" · ");
+      if (used) parts.push(used);
+    }
+    node.append(document.createTextNode(parts.join("  ·  ")));
+  }
+
+  function addEvent(event) {
+    if (typeof event.seq === "number") {
+      if (event.seq <= lastSeq) return;
+      lastSeq = event.seq;
+    }
+    const list = $("timeline");
+    const item = document.createElement("li");
+    const kind = String(event.node || "");
+    if (kind === "evidence") item.classList.add("evidence");
+    if (kind === "tool") item.classList.add("tool");
+    if (kind === "error") item.classList.add("error");
+
+    const node = document.createElement("span");
+    node.className = "node";
+    node.textContent = kind || "?";
+    const msg = document.createElement("span");
+    msg.className = "msg";
+    msg.textContent = String(event.message || "");
+    if (event.weight !== undefined) {
+      const w = document.createElement("span");
+      w.textContent = `  [weight ${event.weight}]`;
+      w.style.color = "var(--faint)";
+      msg.append(w);
+    }
+    item.append(node, msg);
+    list.append(item);
+    if (list.children.length > 500) list.firstElementChild.remove();
+
+    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+    if (nearBottom) list.scrollTop = list.scrollHeight;
+  }
+
+  function clearTimeline() {
+    $("timeline").textContent = "";
+    lastSeq = -1;
+  }
+
+  function showApproval(request) {
+    const panel = $("approval");
+    if (!request || !request.diff) { panel.classList.add("hidden"); return; }
+    $("approval-diff").textContent = request.diff;
+    $("approval-files").textContent = (request.changed_existing_files || []).join(", ");
+    $("approval-rationale").textContent = request.rationale || "";
+    panel.classList.remove("hidden");
+  }
+
+  function stat(label, value, cls) {
+    const box = document.createElement("div");
+    box.className = "stat";
+    const k = document.createElement("div");
+    k.className = "k"; k.textContent = label;
+    const v = document.createElement("div");
+    v.className = "v" + (cls ? " " + cls : "");
+    v.textContent = value == null ? "—" : String(value);
+    box.append(k, v);
+    return box;
+  }
+
+  function renderReport(report) {
+    const root = $("report");
+    root.textContent = "";
+    root.classList.remove("hidden");
+    const verification = report.verification || {};
+    const diagnosis = report.diagnosis || {};
+    const verdict = verification.status || report.status || "unknown";
+
+    const grid = document.createElement("div");
+    grid.className = "report-grid";
+    grid.append(
+      stat("run status", report.status, report.status === "completed" ? "ok" : report.status === "rejected" || report.status === "failed" ? "bad" : "warn"),
+      stat("verdict", verdict, verdict === "PASS" ? "ok" : verdict === "REJECT" ? "bad" : "warn"),
+      stat("consensus", diagnosis.consensus_status, diagnosis.consensus_status === "UNRESOLVED" ? "warn" : ""),
+      stat("evidence", String((report.evidence || []).length)),
+    );
+    root.append(grid);
+
+    if (diagnosis.agreed_diagnosis) {
+      const p = document.createElement("p");
+      p.className = "diagnosis";
+      p.textContent = diagnosis.agreed_diagnosis;
+      root.append(p);
+    }
+
+    if (verification.reason) {
+      const p = document.createElement("p");
+      p.className = "muted";
+      p.textContent = "Verifier: " + verification.reason;
+      root.append(p);
+    }
+
+    if ((verification.gates || []).length) {
+      const table = document.createElement("table");
+      table.className = "gates";
+      const head = document.createElement("thead");
+      head.innerHTML = "<tr><th>Gate</th><th>Result</th><th>Source</th><th>Detail</th></tr>";
+      const body = document.createElement("tbody");
+      for (const gate of verification.gates) {
+        const tr = document.createElement("tr");
+        const name = document.createElement("td"); name.textContent = gate.gate;
+        const result = document.createElement("td");
+        result.className = gate.passed ? "pass" : "fail";
+        result.textContent = gate.passed ? "pass" : "fail";
+        const source = document.createElement("td"); source.textContent = gate.source_mode;
+        const detail = document.createElement("td"); detail.textContent = gate.detail || "";
+        tr.append(name, result, source, detail);
+        body.append(tr);
+      }
+      table.append(head, body);
+      root.append(table);
+    }
+
+    const dissent = diagnosis.dissent || [];
+    if (dissent.length) {
+      const label = document.createElement("div");
+      label.className = "section-label"; label.textContent = "Preserved dissent";
+      const list = document.createElement("ul");
+      list.className = "dissent";
+      for (const item of dissent) {
+        const li = document.createElement("li");
+        li.textContent = String(item);
+        list.append(li);
+      }
+      root.append(label, list);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const link = document.createElement("a");
+    link.href = `/api/runs/${encodeURIComponent(report.run_id)}/report`;
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    link.textContent = "Open report JSON";
+    link.style.alignSelf = "center";
+    actions.append(link);
+    root.append(actions);
+  }
+
+  function applyStatus(snap) {
+    if (!snap) return;
+    currentRun = snap.run_id || currentRun;
+    if (snap.status !== lastStatus) {
+      lastStatus = snap.status;
+    }
+    badge(snap.status);
+    meta(snap);
+    if (snap.approval_request) showApproval(snap.approval_request);
+    else if (snap.status !== "awaiting_approval") $("approval").classList.add("hidden");
+    if (snap.final_report) renderReport(snap.final_report);
+  }
+
+  function attach(runId) {
+    if (source) { source.close(); source = null; }
+    currentRun = runId;
+    lastStatus = null;
+    clearTimeline();
+    $("report").classList.add("hidden");
+    $("approval").classList.add("hidden");
+    badge("running");
+    $("run-meta").textContent = `${runId}  ·  connecting…`;
+
+    source = new EventSource(`/api/runs/${encodeURIComponent(runId)}/events`);
+    source.addEventListener("hello", (event) => applyStatus(JSON.parse(event.data)));
+    source.addEventListener("status", (event) => applyStatus(JSON.parse(event.data)));
+    source.addEventListener("progress", (event) => addEvent(JSON.parse(event.data)));
+    source.addEventListener("done", (event) => {
+      applyStatus(JSON.parse(event.data));
+      if (source) { source.close(); source = null; }
+      refreshRuns();
+    });
+    source.onerror = () => {
+      if (source && source.readyState === EventSource.CLOSED) {
+        addEvent({ node: "error", message: "event stream closed; reload the run to reconnect" });
+      }
+    };
+  }
+
+  async function openRun(runId) {
+    try {
+      const snap = await api(`/api/runs/${encodeURIComponent(runId)}`);
+      if (snap.persisted) {
+        if (source) { source.close(); source = null; }
+        currentRun = snap.run_id;
+        badge(snap.status);
+        meta(snap);
+        clearTimeline();
+        addEvent({ node: "report", message: "loaded from artifacts (process no longer holds this run)" });
+        if (snap.final_report) renderReport(snap.final_report);
+      } else {
+        attach(runId);
+      }
+    } catch (error) {
+      addEvent({ node: "error", message: error.message });
+    }
+  }
+
+  async function refreshRuns() {
+    try {
+      const payload = await api("/api/runs");
+      const list = $("run-list");
+      list.textContent = "";
+      const runs = payload.runs || [];
+      $("run-count").textContent = runs.length ? `${runs.length} on disk` : "";
+      for (const run of runs) {
+        const li = document.createElement("li");
+        li.tabIndex = 0;
+        li.setAttribute("role", "button");
+        const rid = document.createElement("span");
+        rid.className = "rid"; rid.textContent = run.run_id;
+        const rv = document.createElement("span");
+        rv.className = "rv";
+        rv.textContent = [run.status, run.verdict].filter(Boolean).join(" · ");
+        li.append(rid, rv);
+        li.addEventListener("click", () => openRun(run.run_id));
+        li.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openRun(run.run_id); }
+        });
+        list.append(li);
+      }
+    } catch (_) { /* the console still works without the list */ }
+  }
+
+  async function loadDemo() {
+    const demo = await api("/api/incidents/demo");
+    $("incident-id").value = demo.incident_id || "";
+    $("incident-text").value = demo.text || "";
+    $("repo-root").value = demo.repo_root || "";
+    $("training-command").value = demo.training_command || "";
+  }
+
+  async function decide(approved) {
+    if (!currentRun) return;
+    $("approve").disabled = true;
+    $("reject").disabled = true;
+    try {
+      await api(`/api/runs/${encodeURIComponent(currentRun)}/approval`, {
+        method: "POST",
+        body: JSON.stringify({
+          approved,
+          approver: "console-operator",
+          comment: approved ? "approved in console" : "rejected in console",
+        }),
+      });
+      $("approval").classList.add("hidden");
+      badge("running");
+    } catch (error) {
+      addEvent({ node: "error", message: error.message });
+    } finally {
+      $("approve").disabled = false;
+      $("reject").disabled = false;
+    }
+  }
+
+  $("run-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = $("start");
+    button.disabled = true;
+    try {
+      const payload = {
+        incident_id: $("incident-id").value.trim() || undefined,
+        text: $("incident-text").value,
+        repo_root: $("repo-root").value.trim() || undefined,
+        training_command: $("training-command").value.trim() || undefined,
+      };
+      const snap = await api("/api/runs", { method: "POST", body: JSON.stringify(payload) });
+      attach(snap.run_id);
+      refreshRuns();
+    } catch (error) {
+      addEvent({ node: "error", message: error.message });
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  $("load-demo").addEventListener("click", () => loadDemo().catch((error) => addEvent({ node: "error", message: error.message })));
+  $("approve").addEventListener("click", () => decide(true));
+  $("reject").addEventListener("click", () => decide(false));
+
+  (async function boot() {
+    try {
+      const health = await api("/api/health");
+      const modes = health.modes || {};
+      setHealth(`modes ${modes.run_mode} · tools ${modes.tools} · approval ${health.approval_required ? "on" : "off"}`, true);
+    } catch (error) {
+      setHealth(error.message, false);
+    }
+    try { await loadDemo(); } catch (_) { /* form stays empty */ }
+    refreshRuns();
+  })();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+{
+  "role": "code_specialist",
+  "model": "curated-fixture",
+  "turns": [
+    {
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "get_git_diff",
+          "args": {
+            "base_sha": "baseline",
+            "target_sha": "HEAD"
+          },
+          "id": "code-c1"
+        }
+      ]
+    },
+    {
+      "content": "{\"hypotheses\": [{\"hypothesis_id\": \"H-CODE-1\", \"claim\": \"The regression is a configuration change: num_workers fell from 4 to 0 while batch_size rose from 64 to 512, removing prefetch parallelism exactly when each batch became eight times larger.\", \"confidence\": 0.9, \"supporting_observations\": [\"code.diff\", \"code.config\", \"repro.benchmark\"], \"contradicting_observations\": [], \"proposed_experiments\": [\"Restore num_workers=4 without changing anything else and re-benchmark.\"]}, {\"hypothesis_id\": \"H-CODE-2\", \"claim\": \"A source-code change in train.py caused the slowdown.\", \"confidence\": 0.1, \"supporting_observations\": [\"code.git_history\"], \"contradicting_observations\": [\"code.diff\"], \"proposed_experiments\": []}], \"requested_evidence\": [], \"proposed_next_actions\": [\"Inspect the config diff\"]}"
+    }
+  ]
+}

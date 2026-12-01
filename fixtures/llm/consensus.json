@@ -1,0 +1,12 @@
+{
+  "role": "consensus",
+  "model": "curated-fixture",
+  "turns": [
+    {
+      "content": "{\"status\": \"QUALIFIED_CONSENSUS\", \"agreed_diagnosis\": \"The evidence points to input-pipeline starvation caused by num_workers=0 with batch_size=512, but the counterfactual has not been run.\", \"root_cause_hypothesis_id\": \"H-GPU-1\", \"supporting_observations\": [\"gpu.telemetry\", \"gpu.profile\", \"code.diff\", \"repro.benchmark\"], \"dissent\": [\"The ML specialist notes that low utilisation is consistent with starvation but does not by itself prove causality.\"], \"missing_evidence\": [\"A benchmark with num_workers restored to 4.\"], \"next_action\": \"EXPERIMENT\", \"selected_experiment\": \"benchmark_config_override\", \"experiment_overrides\": {\"num_workers\": 4}, \"rationale\": \"Profiler, benchmark and diff evidence agree, but a counterfactual is the only observation that separates starvation from a coincidental slowdown.\"}"
+    },
+    {
+      "content": "{\"status\": \"QUALIFIED_CONSENSUS\", \"agreed_diagnosis\": \"Dataloader starvation: num_workers=0 serialises loading for 512-sample batches. Restoring num_workers=4 recovers 5,532 samples/s in the counterfactual.\", \"root_cause_hypothesis_id\": \"H-GPU-1\", \"supporting_observations\": [\"gpu.profile\", \"experiment.num_workers_4\", \"code.diff\", \"repro.benchmark\"], \"dissent\": [\"The counterfactual ran in a separate process; treat the exact speedup as indicative rather than production-certified.\"], \"missing_evidence\": [], \"next_action\": \"PROPOSE_PATCH\", \"selected_experiment\": null, \"experiment_overrides\": {}, \"rationale\": \"The counterfactual (weight 3), profiler trace (weight 3), benchmark (weight 3) and config diff (weight 2) all support the same cause.\"}"
+    }
+  ]
+}

@@ -1,0 +1,147 @@
+"""HTTP contract.
+
+The console is a thin client over these endpoints. The important behaviours are
+the approval handshake and the fact that a finished run is still readable from
+its artifacts after the in-process session is gone.
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.api.main import create_app
+from tests.helpers import FIXTURES, incident_payload, make_fixture_repo
+
+
+def _client(settings_factory, tmp_path: Path, repo: Path) -> TestClient:
+    settings = settings_factory(
+        repository_root=repo,
+        artifact_root=tmp_path / "artifacts",
+        fixture_root=FIXTURES,
+        db_path=tmp_path / "artifacts" / "api.sqlite3",
+        approval_required=True,
+    )
+    return TestClient(create_app(settings))
+
+
+def _wait_for(client: TestClient, run_id: str, statuses: set[str], timeout: float = 60.0) -> dict:
+    deadline = time.monotonic() + timeout
+    last: dict = {}
+    while time.monotonic() < deadline:
+        response = client.get(f"/api/runs/{run_id}")
+        assert response.status_code == 200, response.text
+        last = response.json()
+        if last.get("status") in statuses:
+            return last
+        time.sleep(0.05)
+    raise AssertionError(f"run {run_id} never reached {statuses}; last status {last.get('status')!r}")
+
+
+def test_health_reports_modes_and_approval(settings_factory, tmp_path: Path) -> None:
+    repo, _, _ = make_fixture_repo(tmp_path / "repo")
+    client = _client(settings_factory, tmp_path, repo)
+
+    response = client.get("/api/health")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True
+    assert body["modes"]["run_mode"] == "fixture"
+    assert body["approval_required"] is True
+
+
+def test_console_is_served(settings_factory, tmp_path: Path) -> None:
+    repo, _, _ = make_fixture_repo(tmp_path / "repo")
+    client = _client(settings_factory, tmp_path, repo)
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "WarpTrace" in response.text
+    assert "/api/runs" in response.text
+
+
+def test_demo_incident_is_served(settings_factory, tmp_path: Path) -> None:
+    repo, _, _ = make_fixture_repo(tmp_path / "repo")
+    client = _client(settings_factory, tmp_path, repo)
+
+    response = client.get("/api/incidents/demo")
+
+    assert response.status_code == 200
+    assert response.json()["incident_id"] == "WT-001"
+
+
+def test_unknown_run_is_404(settings_factory, tmp_path: Path) -> None:
+    repo, _, _ = make_fixture_repo(tmp_path / "repo")
+    client = _client(settings_factory, tmp_path, repo)
+
+    assert client.get("/api/runs/NOPE").status_code == 404
+    assert client.get("/api/runs/NOPE/report").status_code == 404
+    assert client.get("/api/runs/NOPE/events").status_code == 404
+
+
+def test_invalid_incident_id_is_rejected(settings_factory, tmp_path: Path) -> None:
+    repo, _, _ = make_fixture_repo(tmp_path / "repo")
+    client = _client(settings_factory, tmp_path, repo)
+
+    response = client.post(
+        "/api/runs",
+        json={"incident_id": "not a valid id!", "text": "throughput dropped"},
+    )
+
+    assert response.status_code == 400
+    assert "incident_id" in response.json()["detail"]
+
+
+def test_empty_incident_text_is_rejected_by_validation(settings_factory, tmp_path: Path) -> None:
+    repo, _, _ = make_fixture_repo(tmp_path / "repo")
+    client = _client(settings_factory, tmp_path, repo)
+
+    response = client.post("/api/runs", json={"incident_id": "WT-001", "text": ""})
+
+    assert response.status_code == 422
+
+
+@pytest.mark.slow
+def test_run_pauses_for_approval_then_completes(settings_factory, tmp_path: Path) -> None:
+    repo, base, target = make_fixture_repo(tmp_path / "repo")
+    client = _client(settings_factory, tmp_path, repo)
+
+    payload = incident_payload()
+    payload.update(repo_root=str(repo), base_sha=base, target_sha=target)
+    created = client.post("/api/runs", json=payload)
+    assert created.status_code == 202, created.text
+    assert created.json()["run_id"] == "WT-001"
+
+    paused = _wait_for(client, "WT-001", {"awaiting_approval", "failed"})
+    assert paused["status"] == "awaiting_approval", paused
+    assert "num_workers" in paused["approval_request"]["diff"]
+    assert paused["approval_request"]["changed_existing_files"] == ["configs/train.yaml"]
+
+    approved = client.post(
+        "/api/runs/WT-001/approval",
+        json={"approved": True, "approver": "test-operator", "comment": "verified diff"},
+    )
+    assert approved.status_code == 202, approved.text
+
+    finished = _wait_for(client, "WT-001", {"completed", "failed"})
+    assert finished["status"] == "completed", finished
+    assert finished["approval_decision"]["approver"] == "test-operator"
+
+    report = client.get("/api/runs/WT-001/report").json()
+    assert report["verification"]["status"] == "INCONCLUSIVE"
+    assert report["verification"]["blocked_by_fixture"] is True
+    assert report["patch"]["approval"] == "APPROVED"
+    assert (tmp_path / "artifacts" / "WT-001" / "report.json").is_file()
+    assert (tmp_path / "artifacts" / "WT-001" / "session.json").is_file()
+
+    listing = client.get("/api/runs").json()["runs"]
+    assert any(run["run_id"] == "WT-001" for run in listing)
+
+    duplicate = client.post("/api/runs", json=payload)
+    assert duplicate.status_code == 409

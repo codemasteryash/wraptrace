@@ -1,0 +1,23 @@
+# Runtime
+sie-sdk==0.11.5
+langgraph==1.2.25
+langchain-core==1.8.5
+langchain-anthropic==1.7.13
+fastapi==0.165.0
+uvicorn==0.55.0
+pydantic==2.14.4
+pydantic-settings==2.16.3
+GitPython==3.2.1
+PyYAML==6.0.4
+sse-starlette==3.7.1
+httpx==0.29.0
+python-dotenv==1.2.4
+
+# Development
+pytest==9.2.0
+pytest-asyncio==1.5.0
+ruff==0.17.6
+mypy==2.4.1
+
+# Optional: only needed when FRONTIER_PROVIDER=openai
+# langchain-openai

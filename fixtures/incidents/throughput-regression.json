@@ -1,0 +1,14 @@
+{
+  "incident_id": "WT-001",
+  "title": "Training throughput halved after a configuration commit",
+  "text": "Training throughput dropped from about 5,500 samples/sec to 2,575 samples/sec after the latest configuration commit. GPU utilisation is around 35% and dataloader wait time rose to roughly 176 ms per step. Loss is still decreasing and there are no NaNs. The only change in the commit was batch_size 64 -> 512 and num_workers 4 -> 0.",
+  "repo_root": "fixtures/repo",
+  "existing_script_paths": [
+    "train.py",
+    "configs/train.yaml"
+  ],
+  "base_sha": "411e60ab265382c685d92727a860fb4be1df72bf",
+  "target_sha": "8ff9d941e49a7c90e15974f1b6fab2ecf56c8ad2",
+  "training_command": "python train.py --config configs/train.yaml",
+  "log_path": null
+}

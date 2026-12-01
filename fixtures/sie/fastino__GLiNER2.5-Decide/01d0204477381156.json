@@ -1,0 +1,39 @@
+{
+  "model": "fastino/GLiNER2.5-Decide",
+  "request_key": "01d0204477381156",
+  "request": {
+    "model": "fastino/GLiNER2.5-Decide",
+    "items": [
+      {
+        "id": "WT-001",
+        "text": "Training throughput dropped from about 5,500 samples/sec to 2,575 samples/sec after the latest configuration commit. GPU utilisation is around 35% and dataloader wait time rose to roughly 176 ms per step. Loss is still decreasing and there are no NaNs. The only change in the commit was batch_size 64 -> 512 and num_workers 4 -> 0."
+      }
+    ],
+    "labels": [
+      "THROUGHPUT_REGRESSION",
+      "GPU_MEMORY_OOM",
+      "TRAINING_INSTABILITY",
+      "CONFIGURATION_ERROR",
+      "UNKNOWN"
+    ],
+    "instruction": "Classify the engineering incident into exactly one label. Prefer a specific runtime category over CONFIGURATION_ERROR unless the incident is explicitly about an invalid setting that prevents startup."
+  },
+  "response": {
+    "id": "WT-001",
+    "classifications": [
+      {
+        "label": "THROUGHPUT_REGRESSION",
+        "score": 0.94
+      },
+      {
+        "label": "CONFIGURATION_ERROR",
+        "score": 0.58
+      }
+    ],
+    "entities": [],
+    "relations": [],
+    "objects": [],
+    "data": null,
+    "error": null
+  }
+}

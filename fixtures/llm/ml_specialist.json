@@ -1,0 +1,28 @@
+{
+  "role": "ml_specialist",
+  "model": "curated-fixture",
+  "turns": [
+    {
+      "content": "",
+      "tool_calls": [
+        {
+          "name": "detect_nan_inf",
+          "args": {
+            "run_id": "WT-001"
+          },
+          "id": "ml-c1"
+        },
+        {
+          "name": "inspect_validation_quality",
+          "args": {
+            "run_id": "WT-001"
+          },
+          "id": "ml-c2"
+        }
+      ]
+    },
+    {
+      "content": "{\"hypotheses\": [{\"hypothesis_id\": \"H-ML-1\", \"claim\": \"Training dynamics are healthy: loss decreases, gradients are finite, and validation accuracy is unchanged, so this is not numerical instability.\", \"confidence\": 0.84, \"supporting_observations\": [\"training.metrics\", \"training.nan_scan\", \"training.validation\"], \"contradicting_observations\": [], \"proposed_experiments\": []}, {\"hypothesis_id\": \"H-ML-2\", \"claim\": \"A lower learning rate explains the throughput drop.\", \"confidence\": 0.08, \"supporting_observations\": [], \"contradicting_observations\": [\"training.metrics\"], \"proposed_experiments\": []}], \"requested_evidence\": [], \"proposed_next_actions\": []}"
+    }
+  ]
+}

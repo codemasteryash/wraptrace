@@ -1,0 +1,31 @@
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "slow: end-to-end runs that execute the training script",
+]
+filterwarnings = [
+    "ignore:There is no current event loop:DeprecationWarning",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 110
+extend-exclude = ["venv", "fixtures", "artifacts", "artifacts-live-tools"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["app", "scripts"]
+ignore_missing_imports = true
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+exclude = ["venv", "fixtures", "artifacts"]

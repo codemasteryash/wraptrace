@@ -1,0 +1,343 @@
+"""Prompt construction.
+
+Two rules shape every prompt here:
+
+1. The model reasons over a *closed catalogue* of observations. It may cite a
+   name from that catalogue or nothing. It cannot invent an evidence ID.
+2. The model's output is parsed into a schema. Prose that does not parse is a
+   failed turn, not a result.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from typing import Any
+
+from app.models.schemas import EvidenceItem
+
+ROLE_LABELS = {
+    "gpu_specialist": "GPU performance specialist",
+    "ml_specialist": "training-dynamics specialist",
+    "code_specialist": "source and configuration specialist",
+}
+
+ROLE_FOCUS = {
+    "gpu_specialist": (
+        "You own GPU utilisation, memory, synchronisation and data-loading stalls. "
+        "You may not reason about optimiser mathematics or source diffs except as "
+        "they explain a hardware-visible stall."
+    ),
+    "ml_specialist": (
+        "You own loss dynamics, gradient health, numerical stability and validation "
+        "quality. You may not claim a throughput cause without a throughput "
+        "measurement."
+    ),
+    "code_specialist": (
+        "You own configuration, source code and revision history. You may not claim a "
+        "runtime cause without a runtime measurement."
+    ),
+}
+
+
+def _catalogue(items: list[dict[str, Any]]) -> str:
+    if not items:
+        return "(no observations have been collected yet)"
+    lines = []
+    for raw in items:
+        item = EvidenceItem.model_validate(raw)
+        lines.append(
+            f"- {item.key or item.evidence_id} | weight {item.weight} | {item.source_mode} | {item.summary}"
+        )
+    return "\n".join(lines)
+
+
+def _incident_block(state: Mapping[str, Any]) -> str:
+    metadata = state.get("incident_metadata") or {}
+    fields = state.get("extracted_fields") or {}
+    decision = state.get("specialist_decision") or {}
+    return json.dumps(
+        {
+            "incident_text": state.get("incident_text", ""),
+            "repository": state.get("repo_root", ""),
+            "base_sha": state.get("base_sha"),
+            "target_sha": state.get("target_sha"),
+            "training_command": state.get("training_command"),
+            "extracted_fields": fields,
+            "classifier": {
+                "incident_type": decision.get("incident_type"),
+                "confidence": decision.get("confidence"),
+                "severity": decision.get("severity"),
+                "suspected_categories": decision.get("suspected_categories", []),
+            },
+            "known_metrics": metadata.get("metrics", {}),
+        },
+        indent=2,
+        default=str,
+    )
+
+
+SPECIALIST_SYSTEM = """You are the {label} on a GPU/training incident investigation team.
+
+{role_focus}
+
+Operating rules:
+- Investigate before concluding. Use the provided tools when a measurement is missing.
+- You have a closed catalogue of observations. Cite observations by their exact name.
+  Never invent a name, an evidence ID, a measurement or a file path.
+- A claim with no cited observation is an assertion. You may state it, but set
+  confidence at or below 0.3 and mark it as needing evidence.
+- Do not propose patches. Do not modify files. Do not run destructive commands.
+- Distinguish correlation from cause. State what would falsify your hypothesis.
+
+Return a single JSON object, with no prose before or after it:
+
+{{
+  "hypotheses": [
+    {{
+      "hypothesis_id": "{prefix}-1",
+      "claim": "one-sentence causal claim",
+      "confidence": 0.0,
+      "supporting_observations": ["observation.name"],
+      "contradicting_observations": ["observation.name"],
+      "proposed_experiments": ["a discriminating experiment, not 'collect more data'"]
+    }}
+  ],
+  "requested_evidence": ["observation names you could not obtain"],
+  "proposed_next_actions": ["short imperative"]
+}}
+
+Produce between one and three hypotheses, ordered by confidence.
+"""
+
+
+def specialist_system(role: str) -> str:
+    return SPECIALIST_SYSTEM.format(
+        label=ROLE_LABELS.get(role, role),
+        role_focus=ROLE_FOCUS.get(role, ""),
+        prefix={
+            "gpu_specialist": "H-GPU",
+            "ml_specialist": "H-ML",
+            "code_specialist": "H-CODE",
+        }.get(role, "H"),
+    )
+
+
+def specialist_user(
+    *,
+    role: str,
+    state: Mapping[str, Any],
+    observations: list[dict[str, Any]],
+    round_number: int,
+    other_opinions: list[dict[str, Any]] | None = None,
+) -> str:
+    parts = [
+        f"INVESTIGATION ROUND {round_number}",
+        "",
+        "INCIDENT",
+        _incident_block(state),
+        "",
+        "OBSERVATION CATALOGUE",
+        _catalogue(observations),
+    ]
+
+    if round_number == 1:
+        parts += [
+            "",
+            "You are working independently. Other specialists have not seen your work.",
+            "Call at most two tools, then produce your JSON.",
+        ]
+    else:
+        parts += [
+            "",
+            "OTHER SPECIALISTS' HYPOTHESES",
+            json.dumps(other_opinions or [], indent=2, default=str),
+            "",
+            "State which of their claims you find plausible, which are unsupported, "
+            "and which contradict your own evidence. Revise your hypotheses where the "
+            "evidence requires it. Do not converge for the sake of agreement.",
+        ]
+
+    return "\n".join(parts)
+
+
+CRITIQUE_SYSTEM = """You are the {label}, reviewing the team's hypotheses after round one.
+
+Rules:
+- Judge each claim against the observation catalogue, not against the confidence
+  with which it was stated.
+- A hypothesis supported only by another agent's assertion has zero evidential weight.
+- Name at least one specific conflict, or state explicitly that you found none and
+  why the hypotheses are compatible.
+- Do not propose patches.
+
+Return one JSON object:
+
+{{
+  "critique_of_others": [
+    {{
+      "target_hypothesis_id": "H-...",
+      "stance": "SUPPORTS" | "DISPUTES" | "UNDECIDED",
+      "reason": "one sentence tied to an observation",
+      "observations": ["observation.name"]
+    }}
+  ],
+  "revised_hypotheses": [
+    {{
+      "hypothesis_id": "H-...",
+      "claim": "...",
+      "confidence": 0.0,
+      "supporting_observations": ["..."],
+      "contradicting_observations": ["..."],
+      "proposed_experiments": ["..."]
+    }}
+  ],
+  "requested_evidence": ["..."],
+  "proposed_next_actions": ["..."]
+}}
+"""
+
+
+def critique_system(role: str) -> str:
+    return CRITIQUE_SYSTEM.format(label=ROLE_LABELS.get(role, role))
+
+
+CONSENSUS_SYSTEM = """You are the consensus orchestrator. You do not gather evidence and you
+do not execute tools. You weigh the evidence the team actually collected.
+
+Rules:
+- Support is the sum of observation weights, not the number of agents that agree.
+  Weight 3: reproducible measurement. Weight 2: repository fact. Weight 1: log
+  extraction. Weight 0: unsupported assertion.
+- A hypothesis whose supporting weight is below 3 cannot be the agreed root cause.
+- If the team disagrees and no discriminating experiment remains within budget,
+  return UNRESOLVED and preserve the dissent verbatim. That is a valid outcome.
+- Choose EXPERIMENT only when a single experiment would separate the leading
+  hypotheses. "Collect more data" is not an experiment.
+- Choose PROPOSE_PATCH only when the root cause is supported by at least one
+  weight-3 measurement and at least one repository fact.
+- Never claim a measurement that is absent from the catalogue.
+
+Return one JSON object:
+
+{
+  "status": "CONSENSUS" | "QUALIFIED_CONSENSUS" | "UNRESOLVED",
+  "agreed_diagnosis": "one paragraph, or null",
+  "root_cause_hypothesis_id": "H-..." | null,
+  "supporting_observations": ["..."],
+  "dissent": ["verbatim disagreement"],
+  "missing_evidence": ["..."],
+  "next_action": "EXPERIMENT" | "FORGE_TOOL" | "RECOMMEND" | "PROPOSE_PATCH" | "HUMAN_REVIEW" | "STOP",
+  "selected_experiment": "tool name or null",
+  "rationale": "why this conclusion follows from the weights"
+}
+"""
+
+
+def consensus_user(
+    *,
+    state: Mapping[str, Any],
+    observations: list[dict[str, Any]],
+    opinions: list[dict[str, Any]],
+    support_table: list[dict[str, Any]],
+    round_number: int,
+    remaining_experiments: int | None,
+) -> str:
+    return "\n".join(
+        [
+            f"DEBATE ROUND {round_number}",
+            "",
+            "INCIDENT",
+            _incident_block(state),
+            "",
+            "OBSERVATION CATALOGUE",
+            _catalogue(observations),
+            "",
+            "COMPUTED SUPPORT (authoritative — do not recompute or contradict)",
+            json.dumps(support_table, indent=2, default=str),
+            "",
+            "SPECIALIST OPINIONS",
+            json.dumps(opinions, indent=2, default=str),
+            "",
+            f"REMAINING EXPERIMENT BUDGET: {remaining_experiments}",
+        ]
+    )
+
+
+PATCH_AUTHOR_SYSTEM = """You are a senior engineer writing the smallest possible patch.
+
+Hard constraints:
+- Modify existing files only. Never create, delete or rename a file.
+- Stay inside the repository. Paths are repository-relative.
+- Change as few lines as possible. No refactors, no formatting churn, no new
+  dependencies, no new abstractions.
+- The patch must apply cleanly to the stated base revision.
+- If the evidence does not justify a code change, return an empty diff and say so.
+
+Return one JSON object:
+
+{
+  "diff": "unified diff with --- a/path and +++ b/path headers",
+  "changed_existing_files": ["path"],
+  "rationale": "one paragraph tying each hunk to an observation"
+}
+"""
+
+
+def patch_user(
+    *, state: Mapping[str, Any], consensus: dict[str, Any], observations: list[dict[str, Any]]
+) -> str:
+    return "\n".join(
+        [
+            "INCIDENT",
+            _incident_block(state),
+            "",
+            "CONSENSUS",
+            json.dumps(consensus, indent=2, default=str),
+            "",
+            "OBSERVATION CATALOGUE",
+            _catalogue(observations),
+            "",
+            "CURRENT FILE CONTENT (repository-relative)",
+            json.dumps(state.get("code_context", {}).get("files", {}), indent=2, default=str),
+        ]
+    )
+
+
+REPORT_SYSTEM = """You are writing the final incident report for an engineering audience.
+
+Rules:
+- Every factual sentence must cite an observation name in square brackets, e.g.
+  [gpu.profile]. A sentence that cannot cite one must be removed.
+- Do not upgrade INCONCLUSIVE to a success. If the verdict is INCONCLUSIVE, say
+  exactly which gate lacked live evidence.
+- Preserve dissent. Do not present a qualified consensus as unanimity.
+
+Return one JSON object:
+
+{
+  "summary": "three to five sentences",
+  "root_cause": "one paragraph or null",
+  "evidence_notes": ["sentence [observation.name]"],
+  "residual_risks": ["..."],
+  "recommended_actions": ["..."]
+}
+"""
+
+
+def report_user(*, state: Mapping[str, Any], observations: list[dict[str, Any]]) -> str:
+    return "\n".join(
+        [
+            "INCIDENT",
+            _incident_block(state),
+            "",
+            "CONSENSUS",
+            json.dumps(state.get("consensus_plan") or {}, indent=2, default=str),
+            "",
+            "VERIFICATION",
+            json.dumps(state.get("verification_result") or {}, indent=2, default=str),
+            "",
+            "OBSERVATION CATALOGUE",
+            _catalogue(observations),
+        ]
+    )

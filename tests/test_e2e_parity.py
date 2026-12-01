@@ -1,0 +1,135 @@
+"""One pipeline, two tool modes.
+
+This is the parity proof the project exists to make: the fixture run and the
+live-tool run traverse the same graph, produce the same consensus and the same
+patch, and differ only in the provenance of the measurements — which is exactly
+what decides PASS versus INCONCLUSIVE.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from langgraph.checkpoint.memory import InMemorySaver
+
+from app.runtime import RunRequest, build_runtime, initial_state, run_config
+from tests.helpers import FIXTURES, incident_payload, make_fixture_repo
+
+pytestmark = pytest.mark.slow
+
+_CORE_EVIDENCE_KEYS = {
+    "repo.metadata",
+    "gpu.telemetry",
+    "gpu.profile",
+    "repro.benchmark",
+    "repro.baseline",
+    "training.metrics",
+    "training.nan_scan",
+    "training.validation",
+    "code.git_history",
+    "code.diff",
+    "code.config",
+    "experiment.num_workers_4",
+    "patch.applied",
+    "verify.build",
+    "verify.correctness",
+    "verify.quality",
+    "verify.performance",
+}
+
+
+def _run(settings_factory, payload: dict, repo: Path, tmp_path: Path, tools: str):
+    settings = settings_factory(
+        repository_root=repo,
+        artifact_root=tmp_path / f"artifacts-{tools}",
+        fixture_root=FIXTURES,
+        warptrace_tools=tools,
+        approval_required=False,
+    )
+    request = RunRequest.from_incident(payload, settings)
+    graph, context = build_runtime(settings, request, checkpointer=InMemorySaver())
+    result = graph.invoke(
+        initial_state(request),
+        config=run_config(request.run_id),
+        context=context,
+    )
+    return result, context
+
+
+def test_fixture_and_live_tools_share_the_same_pipeline(settings_factory, tmp_path: Path) -> None:
+    repo, base, target = make_fixture_repo(tmp_path / "repo")
+    payload = incident_payload()
+    payload.update(
+        repo_root=str(repo),
+        base_sha=base,
+        target_sha=target,
+        incident_id="WT-001",
+    )
+
+    fixture_result, fixture_context = _run(settings_factory, payload, repo, tmp_path, "fixture")
+    live_result, live_context = _run(settings_factory, payload, repo, tmp_path, "live")
+
+    fixture_report = fixture_result["final_report"]
+    live_report = live_result["final_report"]
+
+    # Same investigation, same conclusion, same repair.
+    for report in (fixture_report, live_report):
+        assert report["diagnosis"]["consensus_status"] == "QUALIFIED_CONSENSUS"
+        assert report["patch"]["changed_existing_files"] == ["configs/train.yaml"]
+        assert report["patch"]["applied"] is True
+        assert report["patch"]["approval"] == "APPROVED"
+        assert [gate["gate"] for gate in report["verification"]["gates"]] == [
+            "build",
+            "correctness",
+            "quality",
+            "performance",
+        ]
+        assert all(gate["passed"] for gate in report["verification"]["gates"])
+        assert len(report["hypotheses"]) == 9
+        assert len(report["experiments"]) == 1
+
+    assert fixture_report["experiments"][0]["metrics"]["samples_per_second"] == pytest.approx(
+        live_report["experiments"][0]["metrics"]["samples_per_second"]
+    )
+
+    # Provenance is the only difference that matters.
+    assert fixture_report["layer_modes"] == {
+        "run_mode": "fixture",
+        "sie": "fixture",
+        "llm": "fixture",
+        "tools": "fixture",
+    }
+    assert live_report["layer_modes"] == {
+        "run_mode": "mixed",
+        "sie": "fixture",
+        "llm": "fixture",
+        "tools": "live",
+    }
+    assert fixture_report["verification"]["status"] == "INCONCLUSIVE"
+    assert fixture_report["verification"]["blocked_by_fixture"] is True
+    assert fixture_report["status"] == "inconclusive"
+    assert {gate["source_mode"] for gate in fixture_report["verification"]["gates"]} == {
+        "live",
+        "fixture",
+    }
+
+    assert live_report["verification"]["status"] == "PASS"
+    assert live_report["verification"]["blocked_by_fixture"] is False
+    assert live_report["status"] == "completed"
+    assert {gate["source_mode"] for gate in live_report["verification"]["gates"]} == {"live"}
+
+    fixture_keys = {item["key"] for item in fixture_report["evidence"] if item["key"]}
+    live_keys = {item["key"] for item in live_report["evidence"] if item["key"]}
+    assert _CORE_EVIDENCE_KEYS <= fixture_keys
+    assert _CORE_EVIDENCE_KEYS <= live_keys
+
+    # The live run must have measured the repository, not degraded to
+    # "unavailable" because a metrics file was missing from the temp checkout.
+    for report in (fixture_report, live_report):
+        metrics = next(item for item in report["evidence"] if item["key"] == "training.metrics")
+        assert "unavailable" not in metrics["summary"].lower()
+
+    assert fixture_context.budgets.used["experiments"] == 1
+    assert live_context.budgets.used["experiments"] == 1
+    assert live_context.budgets.used["specialist_calls"] == fixture_context.budgets.used["specialist_calls"]

@@ -1,0 +1,97 @@
+"""N13 — author a minimal patch to existing files.
+
+The model writes the diff. Python validates it before it can reach a worktree:
+existing files only, inside the repository, no creation, deletion or rename.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.runtime import Runtime
+
+from app.graph.context import RunContext
+from app.graph.state import WarpTraceState
+from app.models.schemas import PatchProposal
+from app.nodes.debate.parsing import content_text, parse_model
+from app.nodes.debate.turns import PatchTurn
+from app.prompts import PATCH_AUTHOR_SYSTEM, patch_user
+from app.tools.policy import PatchPolicy
+
+
+def patch_proposal(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any]:
+    ctx = runtime.context
+    plan = state.get("consensus_plan") or {}
+    model = ctx.llm.for_role("patch_author")
+
+    user = patch_user(
+        state=state,
+        consensus=plan,
+        observations=ctx.ledger.all(),
+    )
+
+    try:
+        response = model.invoke([SystemMessage(content=PATCH_AUTHOR_SYSTEM), HumanMessage(content=user)])
+        turn = parse_model(content_text(response.content), PatchTurn)
+    except Exception as exc:  # noqa: BLE001
+        ctx.emit("patch_proposal", f"patch authoring failed: {exc}")
+        return {
+            "candidate_patch": None,
+            "repair_decision": "NEEDS_HUMAN",
+            "errors": [{"node": "patch_proposal", "error": str(exc)}],
+            "current_node": "patch_proposal",
+        }
+
+    if not turn.diff.strip():
+        ctx.emit("patch_proposal", "model returned an empty diff")
+        return {
+            "candidate_patch": None,
+            "repair_decision": "RECOMMEND_ONLY",
+            "current_node": "patch_proposal",
+        }
+
+    try:
+        touched = PatchPolicy(ctx.policy).validate(turn.diff)
+    except Exception as exc:  # noqa: BLE001
+        ctx.emit("patch_proposal", f"patch rejected by policy: {exc}")
+        return {
+            "candidate_patch": None,
+            "repair_decision": "NEEDS_HUMAN",
+            "errors": [{"node": "patch_proposal", "error": str(exc)}],
+            "current_node": "patch_proposal",
+        }
+
+    declared = sorted(set(turn.changed_existing_files)) if turn.changed_existing_files else touched
+    if declared != touched:
+        message = f"declared files {declared} do not match diff files {touched}"
+        ctx.emit("patch_proposal", message)
+        return {
+            "candidate_patch": None,
+            "repair_decision": "NEEDS_HUMAN",
+            "errors": [{"node": "patch_proposal", "error": message}],
+            "current_node": "patch_proposal",
+        }
+
+    diff_ref = ctx.artifacts.write_text(ctx.run_id, "patch.diff", turn.diff)
+    proposal = PatchProposal(
+        diff=turn.diff,
+        changed_existing_files=touched,
+        rationale=turn.rationale,
+        base_sha=state.get("target_sha") or state.get("base_sha"),
+    )
+
+    ctx.emit(
+        "patch_proposal",
+        f"patch proposed for {', '.join(touched)}",
+        files=touched,
+        artifact=diff_ref,
+    )
+    return {
+        "candidate_patch": proposal.model_dump(),
+        "patch_rationale": turn.rationale,
+        "current_node": "patch_proposal",
+    }
+
+
+__all__ = ["patch_proposal"]

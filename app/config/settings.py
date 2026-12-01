@@ -1,0 +1,98 @@
+"""Application configuration.
+
+All environment access is centralised here. Nothing else in the codebase reads
+``os.environ`` directly, so the set of tunables is auditable in one place.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # --- SIE -------------------------------------------------------------
+    sie_api_key: str = ""
+    sie_base_url: str = "https://api.superlinked.com"
+    sie_timeout_s: float = 60.0
+
+    sie_model_classifier: str = "fastino/GLiNER2.5-Decide"
+    sie_model_extractor: str = "gliner2-large-v1"
+    sie_model_embedding: str = "Qwen/Qwen3-Embedding-4B"
+    sie_model_reranker: str = "Qwen/Qwen3-Reranker-4B"
+    sie_model_redactor: str = "pii-redact"
+
+    # --- Frontier model --------------------------------------------------
+    frontier_api_key: str = ""
+    frontier_provider: Literal["anthropic", "openai"] = "anthropic"
+    frontier_model: str = ""
+    frontier_base_url: str = ""
+    frontier_timeout_s: float = 120.0
+
+    # --- Tool layer ------------------------------------------------------
+    # The tool layer has no API key of its own, so its mode is explicit.
+    warptrace_tools: Literal["live", "fixture"] = "fixture"
+
+    # --- Paths -----------------------------------------------------------
+    repository_root: Path = PROJECT_ROOT / "fixtures" / "repo"
+    artifact_root: Path = PROJECT_ROOT / "artifacts"
+    fixture_root: Path = PROJECT_ROOT / "fixtures"
+    db_path: Path = PROJECT_ROOT / "artifacts" / "warptrace.sqlite3"
+
+    # --- Budgets ---------------------------------------------------------
+    max_repair_attempts: int = 2
+    max_investigation_tool_steps: int = 8
+    max_debate_rounds: int = 2
+    max_specialist_calls: int = 9
+    max_forged_tools: int = 2
+    max_tool_attempts: int = 2
+    max_experiments: int = 3
+    max_benchmark_steps: int = 20
+
+    # --- Verification ----------------------------------------------------
+    performance_noise_sigma: float = 2.0
+    performance_min_improvement: float = 0.05
+    performance_repeats: int = 3
+    quality_regression_tolerance: float = 0.02
+    correctness_tolerance: float = 1e-5
+    verifier_timeout_s: float = 180.0
+    approval_required: bool = True
+
+    @field_validator("repository_root", "artifact_root", "fixture_root", "db_path", mode="after")
+    @classmethod
+    def _resolve(cls, value: Path) -> Path:
+        return value if value.is_absolute() else (PROJECT_ROOT / value).resolve()
+
+    @property
+    def fixtures_sie(self) -> Path:
+        return self.fixture_root / "sie"
+
+    @property
+    def fixtures_llm(self) -> Path:
+        return self.fixture_root / "llm"
+
+    @property
+    def fixtures_runs(self) -> Path:
+        return self.fixture_root / "runs"
+
+    def ensure_dirs(self) -> None:
+        for path in (self.artifact_root, self.fixtures_sie, self.fixtures_llm, self.fixtures_runs):
+            path.mkdir(parents=True, exist_ok=True)
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

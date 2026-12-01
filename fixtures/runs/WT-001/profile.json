@@ -1,0 +1,61 @@
+{
+  "run_id": "WT-001",
+  "samples": [
+    {
+      "t_ms": 0,
+      "utilization_percent": 31,
+      "memory_used_mb": 41000
+    },
+    {
+      "t_ms": 200,
+      "utilization_percent": 12,
+      "memory_used_mb": 41100
+    },
+    {
+      "t_ms": 400,
+      "utilization_percent": 8,
+      "memory_used_mb": 41120
+    },
+    {
+      "t_ms": 600,
+      "utilization_percent": 64,
+      "memory_used_mb": 41200
+    },
+    {
+      "t_ms": 800,
+      "utilization_percent": 92,
+      "memory_used_mb": 41210
+    },
+    {
+      "t_ms": 1000,
+      "utilization_percent": 18,
+      "memory_used_mb": 41200
+    },
+    {
+      "t_ms": 1200,
+      "utilization_percent": 9,
+      "memory_used_mb": 41180
+    },
+    {
+      "t_ms": 1400,
+      "utilization_percent": 7,
+      "memory_used_mb": 41170
+    },
+    {
+      "t_ms": 1600,
+      "utilization_percent": 44,
+      "memory_used_mb": 41200
+    },
+    {
+      "t_ms": 1800,
+      "utilization_percent": 11,
+      "memory_used_mb": 41190
+    }
+  ],
+  "summary": {
+    "samples": 10,
+    "mean_utilization_percent": 29.6,
+    "idle_fraction": 0.6,
+    "max_utilization_percent": 92
+  }
+}

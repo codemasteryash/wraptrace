@@ -1,0 +1,9 @@
+{
+  "role": "patch_author",
+  "model": "curated-fixture",
+  "turns": [
+    {
+      "content": "{\"diff\": \"--- a/configs/train.yaml\\n+++ b/configs/train.yaml\\n@@ -1,7 +1,7 @@\\n # Training configuration\\n batch_size: 512\\n learning_rate: 0.0003\\n-num_workers: 0\\n+num_workers: 4\\n hidden_dim: 256\\n pin_memory: false\\n precision: fp32\\n\", \"changed_existing_files\": [\"configs/train.yaml\"], \"rationale\": \"Restore the prefetch workers removed in the regression commit. The counterfactual shows this recovers baseline throughput without changing model quality.\"}"
+    }
+  ]
+}
