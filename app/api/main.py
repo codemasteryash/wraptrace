@@ -72,6 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         return {
             "ok": True,
+            "version": app.version,
             "modes": modes.as_dict(),
             "repository_root": str(settings.repository_root),
             "fixture_root": str(settings.fixture_root),

@@ -50,6 +50,7 @@ def test_health_reports_modes_and_approval(settings_factory, tmp_path: Path) -> 
     assert response.status_code == 200
     body = response.json()
     assert body["ok"] is True
+    assert body["version"]
     assert body["modes"]["run_mode"] == "fixture"
     assert body["approval_required"] is True
 
