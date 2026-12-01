@@ -262,7 +262,7 @@ def run_specialist(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[
         )
 
     ctx.emit(
-        "specialist",
+        role,
         f"{role} produced {len(opinion.hypotheses)} hypothesis(es) in round {round_number}",
         agent=role,
         round=round_number,

@@ -1,0 +1,1073 @@
+"""Render the WarpTrace pipeline diagram from the compiled graph.
+
+The topology is declared as explicit node and edge sets. ``render`` refuses to
+draw an edge that is not declared, and refuses to finish unless every declared
+edge was drawn, so the picture cannot quietly diverge from the code. The
+conformance test (``tests/test_diagram_conformance.py``) compares those sets
+with ``build_graph().get_graph()`` and ``build_debate_graph().get_graph()``.
+
+Node badges carry the N-numbers from ``docs/PLAN.md`` section 7.
+
+Usage:
+    python scripts/draw_graph.py [--out docs/graph.png]
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont
+
+ROOT = Path(__file__).resolve().parents[1]
+
+W, H = 2300, 2020
+S = 2  # supersample factor
+
+BG = "#f6f7f9"
+PANEL = "#ffffff"
+PANEL_BORDER = "#ced4da"
+TEXT = "#212529"
+MUTED = "#5c677d"
+EDGE = "#697586"
+EARLY = "#9aa3af"
+
+FONT_DIR = Path("C:/Windows/Fonts")
+FONTS = {
+    "ui": FONT_DIR / "segoeui.ttf",
+    "ui_bold": FONT_DIR / "segoeuib.ttf",
+    "mono": FONT_DIR / "consola.ttf",
+    "mono_bold": FONT_DIR / "consolab.ttf",
+}
+
+KIND = {
+    "ingress": ("#e8f0fe", "#4c6ef5"),
+    "sie": ("#e6fcf5", "#0ca678"),
+    "route": ("#fff4e6", "#f08c00"),
+    "diag": ("#f3f0ff", "#7048e8"),
+    "debate": ("#fff0f6", "#d6336c"),
+    "patch": ("#fff9db", "#f59f00"),
+    "verify": ("#e7f5ff", "#1c7ed6"),
+    "report": ("#f1f3f5", "#495057"),
+    "human": ("#ffefef", "#e03131"),
+}
+
+# ---------------------------------------------------------------------------
+# Declared topology. These are the only edges that may be drawn.
+# ---------------------------------------------------------------------------
+
+MAIN_EDGES: set[tuple[str, str]] = {
+    ("start", "intake"),
+    ("intake", "preprocess_logs"),
+    ("intake", "final_report"),
+    ("preprocess_logs", "extract_incident"),
+    ("extract_incident", "classify_incident"),
+    ("classify_incident", "route_incident"),
+    ("route_incident", "retrieve_history"),
+    ("route_incident", "reproduce_incident"),
+    ("route_incident", "gpu_diagnostics"),
+    ("route_incident", "training_diagnostics"),
+    ("route_incident", "source_inspection"),
+    ("route_incident", "human_review"),
+    ("retrieve_history", "investigation_debate"),
+    ("reproduce_incident", "investigation_debate"),
+    ("gpu_diagnostics", "investigation_debate"),
+    ("training_diagnostics", "investigation_debate"),
+    ("source_inspection", "investigation_debate"),
+    ("human_review", "final_report"),
+    ("investigation_debate", "recommend"),
+    ("recommend", "patch_proposal"),
+    ("recommend", "final_report"),
+    ("patch_proposal", "approval_gate"),
+    ("patch_proposal", "final_report"),
+    ("approval_gate", "apply_patch"),
+    ("approval_gate", "final_report"),
+    ("apply_patch", "verify"),
+    ("apply_patch", "final_report"),
+    ("verify", "retry_prepare"),
+    ("verify", "final_report"),
+    ("retry_prepare", "patch_proposal"),
+    ("final_report", "end"),
+}
+
+DEBATE_EDGES: set[tuple[str, str]] = {
+    ("d_start", "debate_entry"),
+    ("debate_entry", "gpu_specialist"),
+    ("debate_entry", "ml_specialist"),
+    ("debate_entry", "code_specialist"),
+    ("gpu_specialist", "aggregate_opinions"),
+    ("ml_specialist", "aggregate_opinions"),
+    ("code_specialist", "aggregate_opinions"),
+    ("aggregate_opinions", "increment_round"),
+    ("aggregate_opinions", "consensus_round"),
+    ("increment_round", "gpu_specialist"),
+    ("increment_round", "ml_specialist"),
+    ("increment_round", "code_specialist"),
+    ("increment_round", "consensus_round"),
+    ("consensus_round", "run_experiment"),
+    ("consensus_round", "forge_tool"),
+    ("consensus_round", "debate_exit"),
+    ("run_experiment", "consensus_round"),
+    ("forge_tool", "consensus_round"),
+    ("debate_exit", "d_end"),
+}
+
+MAIN_NODE_KEYS = {
+    "start",
+    "intake",
+    "preprocess_logs",
+    "extract_incident",
+    "classify_incident",
+    "route_incident",
+    "retrieve_history",
+    "reproduce_incident",
+    "gpu_diagnostics",
+    "training_diagnostics",
+    "source_inspection",
+    "investigation_debate",
+    "recommend",
+    "human_review",
+    "patch_proposal",
+    "approval_gate",
+    "apply_patch",
+    "verify",
+    "retry_prepare",
+    "final_report",
+    "end",
+}
+
+DEBATE_NODE_KEYS = {
+    "d_start",
+    "debate_entry",
+    "gpu_specialist",
+    "ml_specialist",
+    "code_specialist",
+    "aggregate_opinions",
+    "increment_round",
+    "consensus_round",
+    "run_experiment",
+    "forge_tool",
+    "debate_exit",
+    "d_end",
+}
+
+# ---------------------------------------------------------------------------
+# Drawing primitives
+# ---------------------------------------------------------------------------
+
+_font_cache: dict[tuple[str, int], ImageFont.FreeTypeFont] = {}
+_drawn: set[tuple[str, str]] = set()
+
+
+def font(name: str, size: int) -> ImageFont.FreeTypeFont:
+    key = (name, size)
+    if key not in _font_cache:
+        _font_cache[key] = ImageFont.truetype(str(FONTS[name]), size * S)
+    return _font_cache[key]
+
+
+def sx(v: float) -> int:
+    return int(round(v * S))
+
+
+def sy(v: float) -> int:
+    return int(round(v * S))
+
+
+@dataclass
+class Node:
+    key: str
+    x: float
+    y: float
+    w: float
+    h: float
+    title: str
+    subtitle: str = ""
+    kind: str = "report"
+    shape: str = "box"  # box | diamond | double
+    badge: str | None = None
+    subtitle_lines: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Route:
+    src: str
+    dst: str
+    points: list[tuple[float, float]]
+    label: str = ""
+    label_pos: tuple[float, float] | None = None
+    label_size: int = 13
+    label_anchor: str = "mm"
+    dashed: bool = False
+    arrow: bool = True
+
+
+class Canvas:
+    def __init__(self) -> None:
+        self.img = Image.new("RGB", (W * S, H * S), BG)
+        self.d = ImageDraw.Draw(self.img)
+
+    def rrect(
+        self,
+        x0: float,
+        y0: float,
+        x1: float,
+        y1: float,
+        radius: float,
+        fill: str,
+        outline: str,
+        width: float = 1.8,
+    ) -> None:
+        self.d.rounded_rectangle(
+            [sx(x0), sy(y0), sx(x1), sy(y1)],
+            radius=radius * S,
+            fill=fill,
+            outline=outline,
+            width=max(1, int(width * S)),
+        )
+
+    def text(
+        self,
+        x: float,
+        y: float,
+        s: str,
+        f: ImageFont.FreeTypeFont,
+        fill: str = TEXT,
+        anchor: str = "mm",
+    ) -> None:
+        self.d.text((sx(x), sy(y)), s, font=f, fill=fill, anchor=anchor)
+
+    def fit_text(
+        self,
+        x: float,
+        y: float,
+        s: str,
+        name: str,
+        size: int,
+        max_width: float,
+        fill: str = TEXT,
+        anchor: str = "mm",
+    ) -> None:
+        current = size
+        while current > 9:
+            f = font(name, current)
+            if self.d.textlength(s, font=f) / S <= max_width:
+                break
+            current -= 1
+        self.text(x, y, s, font(name, current), fill, anchor)
+
+    def dot(self, x: float, y: float, radius: float, fill: str) -> None:
+        self.d.ellipse(
+            [sx(x - radius), sy(y - radius), sx(x + radius), sy(y + radius)],
+            fill=fill,
+        )
+
+    def _dash(self, a: tuple[float, float], b: tuple[float, float], color: str, width: float) -> None:
+        length = math.dist(a, b)
+        if length == 0:
+            return
+        ux, uy = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+        step, gap = 9.0, 6.0
+        pos = 0.0
+        while pos < length:
+            end = min(pos + step, length)
+            self.d.line(
+                [
+                    sx(a[0] + ux * pos),
+                    sy(a[1] + uy * pos),
+                    sx(a[0] + ux * end),
+                    sy(a[1] + uy * end),
+                ],
+                fill=color,
+                width=max(1, int(width * S)),
+            )
+            pos += step + gap
+
+    def polyline(
+        self,
+        points: list[tuple[float, float]],
+        color: str = EDGE,
+        width: float = 2.1,
+        dashed: bool = False,
+        arrow: bool = True,
+    ) -> None:
+        for a, b in zip(points, points[1:], strict=False):
+            if dashed:
+                self._dash(a, b, color, width)
+            else:
+                self.d.line(
+                    [sx(a[0]), sy(a[1]), sx(b[0]), sy(b[1])],
+                    fill=color,
+                    width=max(1, int(width * S)),
+                )
+        for point in points[1:-1]:
+            self.dot(point[0], point[1], width * 0.85, color)
+        if arrow:
+            self._arrow(points[-2], points[-1], color, width)
+
+    def _arrow(
+        self,
+        a: tuple[float, float],
+        b: tuple[float, float],
+        color: str,
+        width: float,
+    ) -> None:
+        angle = math.atan2(b[1] - a[1], b[0] - a[0])
+        length, half = 11.0, 5.2
+        bx, by = b[0] - length * math.cos(angle), b[1] - length * math.sin(angle)
+        px, py = -math.sin(angle), math.cos(angle)
+        self.d.polygon(
+            [
+                (sx(b[0]), sy(b[1])),
+                (sx(bx + px * half), sy(by + py * half)),
+                (sx(bx - px * half), sy(by - py * half)),
+            ],
+            fill=color,
+        )
+
+    def label(
+        self,
+        x: float,
+        y: float,
+        s: str,
+        size: int = 13,
+        fill: str = MUTED,
+        bg: str = PANEL,
+        anchor: str = "mm",
+    ) -> None:
+        f = font("ui", size)
+        bbox = self.d.textbbox((sx(x), sy(y)), s, font=f, anchor=anchor)
+        pad = 4
+        self.d.rounded_rectangle(
+            [bbox[0] - pad * S, bbox[1] - 2 * S, bbox[2] + pad * S, bbox[3] + 2 * S],
+            radius=3 * S,
+            fill=bg,
+        )
+        self.text(x, y, s, f, fill, anchor)
+
+    def panel(self, x0: float, y0: float, x1: float, y1: float, title: str, subtitle: str) -> None:
+        self.rrect(x0, y0, x1, y1, 14, PANEL, PANEL_BORDER, 1.6)
+        self.text(x0 + 24, y0 + 26, title, font("ui_bold", 20), TEXT, "lm")
+        self.text(x0 + 24, y0 + 52, subtitle, font("ui", 13), MUTED, "lm")
+
+    def node(self, n: Node) -> None:
+        fill, border = KIND[n.kind]
+        x0, y0, x1, y1 = n.x - n.w / 2, n.y - n.h / 2, n.x + n.w / 2, n.y + n.h / 2
+
+        if n.shape == "diamond":
+            self.d.polygon(
+                [
+                    (sx(n.x), sy(y0)),
+                    (sx(x1), sy(n.y)),
+                    (sx(n.x), sy(y1)),
+                    (sx(x0), sy(n.y)),
+                ],
+                fill=fill,
+                outline=border,
+                width=max(1, int(1.8 * S)),
+            )
+        else:
+            self.rrect(x0, y0, x1, y1, 11, fill, border, 1.8)
+            if n.shape == "double":
+                self.rrect(x0 + 5, y0 + 5, x1 - 5, y1 - 5, 7, fill, border, 1.2)
+
+        title_y = n.y - 10 if n.subtitle else n.y
+        self.fit_text(n.x, title_y, n.title, "mono_bold", 15, n.w - 16, TEXT)
+
+        if n.subtitle:
+            lines = n.subtitle_lines or [n.subtitle]
+            for index, line in enumerate(lines):
+                self.fit_text(n.x, n.y + 12 + index * 15, line, "ui", 12, n.w - 14, MUTED)
+
+        if n.badge:
+            bw, bh = 38, 20
+            self.rrect(x0 + 8, y0 - bh / 2, x0 + 8 + bw, y0 + bh / 2, 5, border, border, 1)
+            self.text(x0 + 8 + bw / 2, y0, n.badge, font("mono_bold", 10), "#ffffff")
+
+
+# ---------------------------------------------------------------------------
+# Layout
+# ---------------------------------------------------------------------------
+
+NODES: dict[str, Node] = {}
+
+
+def add_node(n: Node) -> None:
+    NODES[n.key] = n
+
+
+def anchor(key: str, side: str) -> tuple[float, float]:
+    n = NODES[key]
+    return {
+        "top": (n.x, n.y - n.h / 2),
+        "bottom": (n.x, n.y + n.h / 2),
+        "left": (n.x - n.w / 2, n.y),
+        "right": (n.x + n.w / 2, n.y),
+    }[side]
+
+
+def build_layout() -> None:
+    add_node(Node("start", 540, 170, 0, 0, ""))
+    add_node(
+        Node("intake", 540, 235, 300, 64, "intake", "validate + normalize incident", "ingress", badge="N01")
+    )
+    add_node(
+        Node(
+            "preprocess_logs",
+            540,
+            335,
+            300,
+            64,
+            "preprocess_logs",
+            "redact secrets, keys, paths",
+            "sie",
+            badge="N02",
+        )
+    )
+    add_node(
+        Node(
+            "extract_incident",
+            540,
+            435,
+            300,
+            64,
+            "extract_incident",
+            "SIE extraction: entities + fields",
+            "sie",
+            badge="N03",
+        )
+    )
+    add_node(
+        Node(
+            "classify_incident",
+            540,
+            535,
+            300,
+            64,
+            "classify_incident",
+            "SIE classification: incident class",
+            "sie",
+            badge="N04",
+        )
+    )
+    add_node(
+        Node(
+            "route_incident", 540, 645, 200, 90, "route_incident", "scope + class", "route", "diamond", "N05"
+        )
+    )
+
+    diagnostics = [
+        ("retrieve_history", 180, "N06", "SIE embed + rerank"),
+        ("reproduce_incident", 360, "N07", "benchmark + baseline"),
+        ("gpu_diagnostics", 540, "N08", "telemetry + profile"),
+        ("training_diagnostics", 720, "N09", "metrics + NaN scan"),
+        ("source_inspection", 900, "N10", "git diff + config"),
+    ]
+    for key, x, badge, line in diagnostics:
+        add_node(Node(key, x, 810, 164, 80, key, "", "diag", badge=badge, subtitle_lines=[line]))
+
+    add_node(
+        Node(
+            "investigation_debate",
+            540,
+            960,
+            340,
+            86,
+            "investigation_debate",
+            "3 specialists · 2 rounds · consensus",
+            "debate",
+            "double",
+            "N11",
+        )
+    )
+    add_node(
+        Node(
+            "recommend",
+            540,
+            1095,
+            300,
+            64,
+            "recommend",
+            "support floor + contradictions",
+            "patch",
+            badge="N12",
+        )
+    )
+    add_node(
+        Node(
+            "patch_proposal",
+            540,
+            1195,
+            300,
+            64,
+            "patch_proposal",
+            "minimal diff, existing files only",
+            "patch",
+            badge="N13",
+        )
+    )
+    add_node(
+        Node(
+            "approval_gate",
+            540,
+            1310,
+            210,
+            90,
+            "approval_gate",
+            "human approve / reject",
+            "human",
+            "diamond",
+            "N14",
+        )
+    )
+    add_node(
+        Node("apply_patch", 540, 1425, 300, 64, "apply_patch", "isolated git worktree", "patch", badge="N15")
+    )
+    add_node(Node("verify", 540, 1540, 340, 76, "verify", "4 deterministic gates", "verify", badge="N16"))
+    add_node(
+        Node(
+            "retry_prepare",
+            870,
+            1540,
+            170,
+            64,
+            "retry_prepare",
+            "retry_router → repair",
+            "verify",
+            badge="N17",
+        )
+    )
+    add_node(
+        Node(
+            "final_report",
+            540,
+            1720,
+            300,
+            70,
+            "final_report",
+            "verdict + evidence + receipts",
+            "report",
+            badge="N18",
+        )
+    )
+    add_node(Node("end", 540, 1810, 0, 0, ""))
+    add_node(Node("human_review", 880, 645, 180, 70, "human_review", "needs human", "human", badge="N05b"))
+
+    # --- debate subgraph ----------------------------------------------
+    add_node(Node("d_start", 1690, 160, 0, 0, ""))
+    add_node(
+        Node(
+            "debate_entry", 1690, 225, 300, 64, "debate_entry", "load evidence + specialist briefs", "debate"
+        )
+    )
+    for key, x, line in [
+        ("gpu_specialist", 1380, "GPU + telemetry tools"),
+        ("ml_specialist", 1690, "training + metrics tools"),
+        ("code_specialist", 2000, "git + source tools"),
+    ]:
+        add_node(Node(key, x, 400, 230, 88, key, line, "debate"))
+    add_node(
+        Node(
+            "aggregate_opinions",
+            1690,
+            570,
+            320,
+            64,
+            "aggregate_opinions",
+            "normalize claims + citations",
+            "debate",
+        )
+    )
+    add_node(Node("increment_round", 1690, 710, 270, 64, "increment_round", "round += 1", "debate"))
+    add_node(
+        Node(
+            "consensus_round",
+            1690,
+            870,
+            340,
+            80,
+            "consensus_round",
+            "support floor · contradictions · dissent",
+            "debate",
+        )
+    )
+    add_node(
+        Node("run_experiment", 1330, 1050, 260, 76, "run_experiment", "config override benchmark", "debate")
+    )
+    add_node(Node("forge_tool", 1690, 1050, 260, 76, "forge_tool", "placeholder: records refusal", "debate"))
+    add_node(Node("debate_exit", 2030, 1050, 230, 76, "debate_exit", "preserve dissent", "debate"))
+    add_node(Node("d_end", 2030, 1170, 0, 0, ""))
+
+
+# ---------------------------------------------------------------------------
+# Routes (geometry only; membership is checked against the declared topology)
+# ---------------------------------------------------------------------------
+
+
+def edge(
+    c: Canvas,
+    group: str,
+    src: str,
+    dst: str,
+    points: list[tuple[float, float]],
+    *,
+    dashed: bool = False,
+    arrow: bool = True,
+) -> None:
+    declared = MAIN_EDGES if group == "main" else DEBATE_EDGES
+    if (src, dst) not in declared:
+        raise AssertionError(f"refusing to draw undeclared edge {src} -> {dst}")
+    _drawn.add((src, dst))
+    c.polyline(points, dashed=dashed, arrow=arrow)
+
+
+def draw_routes(c: Canvas, group: str, routes: list[Route]) -> None:
+    for route in routes:
+        edge(c, group, route.src, route.dst, route.points, dashed=route.dashed, arrow=route.arrow)
+        if route.label and route.label_pos:
+            c.label(
+                route.label_pos[0],
+                route.label_pos[1],
+                route.label,
+                route.label_size,
+                anchor=route.label_anchor,
+            )
+
+
+def main_routes() -> list[Route]:
+    routes = [
+        Route("start", "intake", [(540, 177), anchor("intake", "top")]),
+        Route(
+            "intake",
+            "preprocess_logs",
+            [anchor("intake", "bottom"), anchor("preprocess_logs", "top")],
+            "valid",
+            (600, 285),
+        ),
+        Route(
+            "intake",
+            "final_report",
+            [anchor("intake", "left"), (70, 235)],
+            "invalid input",
+            (230, 221),
+            dashed=True,
+            arrow=False,
+        ),
+        Route(
+            "preprocess_logs",
+            "extract_incident",
+            [anchor("preprocess_logs", "bottom"), anchor("extract_incident", "top")],
+        ),
+        Route(
+            "extract_incident",
+            "classify_incident",
+            [anchor("extract_incident", "bottom"), anchor("classify_incident", "top")],
+        ),
+        Route(
+            "classify_incident",
+            "route_incident",
+            [anchor("classify_incident", "bottom"), anchor("route_incident", "top")],
+        ),
+    ]
+
+    diagnostics = [
+        ("retrieve_history", 180),
+        ("reproduce_incident", 360),
+        ("gpu_diagnostics", 540),
+        ("training_diagnostics", 720),
+        ("source_inspection", 900),
+    ]
+    for index, (key, x) in enumerate(diagnostics):
+        routes.append(
+            Route(
+                "route_incident",
+                key,
+                [anchor("route_incident", "bottom"), (540, 735), (x, 735), (x, 770)],
+                "fan-out · all five" if index == 0 else "",
+                (760, 721) if index == 0 else None,
+            )
+        )
+
+    joins = [
+        ("retrieve_history", 180, 430),
+        ("reproduce_incident", 360, 480),
+        ("gpu_diagnostics", 540, 530),
+        ("training_diagnostics", 720, 580),
+        ("source_inspection", 900, 630),
+    ]
+    for index, (key, x, entry) in enumerate(joins):
+        routes.append(
+            Route(
+                key,
+                "investigation_debate",
+                [(x, 850), (x, 890), (entry, 890), (entry, 917)],
+                "join" if index == 0 else "",
+                (760, 876) if index == 0 else None,
+            )
+        )
+
+    routes += [
+        Route(
+            "investigation_debate",
+            "recommend",
+            [anchor("investigation_debate", "bottom"), anchor("recommend", "top")],
+            "consensus plan",
+            (680, 1032),
+        ),
+        Route(
+            "recommend",
+            "patch_proposal",
+            [anchor("recommend", "bottom"), anchor("patch_proposal", "top")],
+            "PROPOSE_PATCH",
+            (690, 1144),
+        ),
+        Route(
+            "recommend",
+            "final_report",
+            [anchor("recommend", "left"), (70, 1095)],
+            "NEEDS_HUMAN",
+            (225, 1081),
+            dashed=True,
+            arrow=False,
+        ),
+        Route(
+            "patch_proposal",
+            "approval_gate",
+            [anchor("patch_proposal", "bottom"), anchor("approval_gate", "top")],
+            "diff ready",
+            (612, 1246),
+        ),
+        Route(
+            "patch_proposal",
+            "final_report",
+            [anchor("patch_proposal", "left"), (70, 1195)],
+            "no diff",
+            (230, 1181),
+            dashed=True,
+            arrow=False,
+        ),
+        Route(
+            "approval_gate",
+            "apply_patch",
+            [anchor("approval_gate", "bottom"), anchor("apply_patch", "top")],
+            "approved",
+            (618, 1374),
+        ),
+        Route(
+            "approval_gate",
+            "final_report",
+            [anchor("approval_gate", "left"), (70, 1310)],
+            "rejected",
+            (250, 1296),
+            dashed=True,
+            arrow=False,
+        ),
+        Route(
+            "apply_patch",
+            "verify",
+            [anchor("apply_patch", "bottom"), anchor("verify", "top")],
+            "applied",
+            (618, 1479),
+        ),
+        Route(
+            "apply_patch",
+            "final_report",
+            [anchor("apply_patch", "left"), (70, 1425)],
+            "apply failed",
+            (230, 1411),
+            dashed=True,
+            arrow=False,
+        ),
+        Route(
+            "verify",
+            "retry_prepare",
+            [anchor("verify", "right"), anchor("retry_prepare", "left")],
+            "gate failed",
+            (748, 1522),
+            label_size=12,
+        ),
+        Route(
+            "verify",
+            "final_report",
+            [(710, 1560), (760, 1560), (760, 1660), (540, 1660), anchor("final_report", "top")],
+            "PASS / INCONCLUSIVE",
+            (845, 1608),
+            label_size=12,
+        ),
+        Route(
+            "verify",
+            "final_report",
+            [anchor("verify", "left"), (70, 1540)],
+            "budget exhausted",
+            (215, 1526),
+            dashed=True,
+            arrow=False,
+        ),
+        Route(
+            "retry_prepare",
+            "patch_proposal",
+            [anchor("retry_prepare", "top"), (870, 1195), anchor("patch_proposal", "right")],
+            "retry ≤ 2",
+            (806, 1177),
+            label_size=12,
+        ),
+        Route(
+            "route_incident",
+            "human_review",
+            [anchor("route_incident", "right"), anchor("human_review", "left")],
+            "needs human",
+            (712, 629),
+            label_size=12,
+        ),
+        Route(
+            "human_review",
+            "final_report",
+            [anchor("human_review", "right"), (1010, 645), (1010, 1690), anchor("final_report", "right")],
+            "report only",
+            (1002, 706),
+            label_size=12,
+            label_anchor="rm",
+        ),
+        Route("final_report", "end", [anchor("final_report", "bottom"), (540, 1803)]),
+    ]
+    return routes
+
+
+def debate_routes() -> list[Route]:
+    routes = [Route("d_start", "debate_entry", [(1690, 167), anchor("debate_entry", "top")])]
+
+    for index, x in enumerate((1380, 1690, 2000)):
+        routes.append(
+            Route(
+                "debate_entry",
+                {1380: "gpu_specialist", 1690: "ml_specialist", 2000: "code_specialist"}[x],
+                [anchor("debate_entry", "bottom"), (1690, 300), (x, 300), (x, 356)],
+                "Send × 3" if index == 0 else "",
+                (1510, 286) if index == 0 else None,
+                label_size=12,
+            )
+        )
+
+    for index, (x, entry) in enumerate(((1380, 1600), (1690, 1690), (2000, 1780))):
+        routes.append(
+            Route(
+                {1380: "gpu_specialist", 1690: "ml_specialist", 2000: "code_specialist"}[x],
+                "aggregate_opinions",
+                [(x, 444), (x, 500), (entry, 500), (entry, 538)],
+                "opinions" if index == 0 else "",
+                (1810, 486) if index == 0 else None,
+                label_size=12,
+            )
+        )
+
+    routes += [
+        Route(
+            "aggregate_opinions",
+            "increment_round",
+            [anchor("aggregate_opinions", "bottom"), anchor("increment_round", "top")],
+            "round < max",
+            (1818, 640),
+            label_size=12,
+        ),
+        Route(
+            "aggregate_opinions",
+            "consensus_round",
+            [anchor("aggregate_opinions", "right"), (2190, 570), (2190, 850), (1860, 850)],
+            "round = max",
+            (2020, 556),
+            label_size=12,
+        ),
+        Route(
+            "increment_round",
+            "consensus_round",
+            [anchor("increment_round", "bottom"), anchor("consensus_round", "top")],
+            "exit reason",
+            (1818, 786),
+            label_size=12,
+        ),
+    ]
+
+    for index, x in enumerate((1440, 1640, 1940)):
+        routes.append(
+            Route(
+                "increment_round",
+                {1440: "gpu_specialist", 1640: "ml_specialist", 1940: "code_specialist"}[x],
+                [anchor("increment_round", "left"), (1210, 710), (1210, 330), (x, 330), (x, 356)],
+                "next round · Send × 3" if index == 0 else "",
+                (1360, 316) if index == 0 else None,
+                label_size=12,
+            )
+        )
+
+    routes += [
+        Route(
+            "consensus_round",
+            "run_experiment",
+            [(1520, 890), (1330, 890), anchor("run_experiment", "top")],
+            "EXPERIMENT",
+            (1420, 876),
+            label_size=12,
+        ),
+        Route(
+            "consensus_round",
+            "forge_tool",
+            [anchor("consensus_round", "bottom"), anchor("forge_tool", "top")],
+            "FORGE_TOOL",
+            (1810, 960),
+            label_size=12,
+        ),
+        Route(
+            "consensus_round",
+            "debate_exit",
+            [(1860, 890), (2030, 890), anchor("debate_exit", "top")],
+            "EXIT",
+            (1940, 876),
+            label_size=12,
+        ),
+        Route(
+            "run_experiment",
+            "consensus_round",
+            [anchor("run_experiment", "left"), (1150, 1050), (1150, 850), (1520, 850)],
+            "evidence added",
+            (1300, 836),
+            label_size=12,
+        ),
+        Route(
+            "forge_tool",
+            "consensus_round",
+            [anchor("forge_tool", "right"), (1880, 1050), (1880, 930), (1860, 930)],
+        ),
+        Route("debate_exit", "d_end", [anchor("debate_exit", "bottom"), (2030, 1163)]),
+    ]
+    return routes
+
+
+# ---------------------------------------------------------------------------
+# Render
+# ---------------------------------------------------------------------------
+
+
+def draw_gate_chips(c: Canvas) -> None:
+    for name, x in (("build", 402), ("correctness", 494), ("quality", 586), ("performance", 678)):
+        c.rrect(x - 46, 1607, x + 46, 1633, 7, "#e7f5ff", "#1c7ed6", 1.2)
+        c.fit_text(x, 1620, name, "ui", 11, 86, "#1864ab")
+
+
+def draw_footer(c: Canvas) -> None:
+    c.d.line([sx(40), sy(1862), sx(2260), sy(1862)], fill=PANEL_BORDER, width=max(1, int(1.4 * S)))
+    c.text(
+        40,
+        1886,
+        "Ports: SIEPort · LLMFactory · ToolRegistry — the mode is resolved once in "
+        "app/config/providers.py; the graph above is identical in fixture and live mode.",
+        font("ui", 14),
+        TEXT,
+        "lm",
+    )
+    c.text(
+        40,
+        1912,
+        "N-numbers match docs/PLAN.md §7. N17 is the retry_router conditional plus the "
+        "retry_prepare node; forge_tool is a documented placeholder (records a refusal, creates no tool).",
+        font("ui", 13),
+        MUTED,
+        "lm",
+    )
+
+    legend = [
+        ("ingress / SIE", "ingress", False),
+        ("routing", "route", False),
+        ("diagnostics", "diag", False),
+        ("debate", "debate", False),
+        ("patch", "patch", False),
+        ("human gate", "human", False),
+        ("verification", "verify", False),
+        ("report", "report", False),
+        ("early exit", None, True),
+    ]
+    x: float = 40
+    for label, kind, _dashed in legend:
+        if kind:
+            fill, border = KIND[kind]
+            c.rrect(x, 1950, x + 20, 1970, 5, fill, border, 1.4)
+        else:
+            c.polyline([(x, 1960), (x + 20, 1960)], color=EARLY, width=2.2, dashed=True, arrow=False)
+        c.text(x + 28, 1960, label, font("ui", 13), TEXT, "lm")
+        x += 28 + c.d.textlength(label, font=font("ui", 13)) / S + 28
+
+
+def render(out: Path) -> Path:
+    _drawn.clear()
+    NODES.clear()
+    build_layout()
+
+    c = Canvas()
+    c.text(40, 34, "WarpTrace — full pipeline as built", font("ui_bold", 34), TEXT, "lm")
+    c.text(
+        40,
+        66,
+        "Compiled from app/graph/builder.py and app/nodes/debate/graph.py · "
+        "LangGraph 1.2.25 · fixture and live modes share this exact graph",
+        font("ui", 14),
+        MUTED,
+        "lm",
+    )
+
+    c.panel(
+        24,
+        90,
+        1040,
+        1830,
+        "Main graph — app/graph/builder.py",
+        "N01–N18, plus guard and human-review branches",
+    )
+    c.panel(
+        1080,
+        90,
+        2260,
+        1300,
+        "Investigation debate — N11 subgraph",
+        "three specialists · two rounds · evidence-weighted consensus",
+    )
+
+    draw_routes(c, "main", main_routes())
+    draw_routes(c, "debate", debate_routes())
+
+    # The early exits share one dashed trunk; the per-edge stubs above mark the
+    # topology and this trunk carries them into the report node.
+    c.polyline([(70, 235), (70, 1750)], dashed=True, arrow=False)
+    c.polyline([(70, 1750), anchor("final_report", "left")], dashed=True)
+    c.label(235, 1702, "any early exit → final_report", 12)
+
+    draw_gate_chips(c)
+    draw_footer(c)
+
+    for node in NODES.values():
+        if node.title:
+            c.node(node)
+
+    declared = MAIN_EDGES | DEBATE_EDGES
+    if _drawn != declared:
+        missing = sorted(declared - _drawn)
+        extra = sorted(_drawn - declared)
+        raise AssertionError(f"diagram drift: missing={missing} extra={extra}")
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    c.img.resize((W, H), Image.Resampling.LANCZOS).save(out, "PNG", optimize=True)
+    return out
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Render the WarpTrace pipeline diagram")
+    parser.add_argument("--out", default=str(ROOT / "docs" / "graph.png"))
+    args = parser.parse_args()
+
+    out = render(Path(args.out))
+    print(f"wrote {out} ({W}x{H})")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

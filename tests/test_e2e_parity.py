@@ -38,6 +38,36 @@ _CORE_EVIDENCE_KEYS = {
     "verify.performance",
 }
 
+# Nodes the demo incident must actually execute, not merely contain in the
+# compiled graph. The branch tests cover the paths this incident does not take.
+_EXPECTED_NODES = {
+    "intake",
+    "preprocess_logs",
+    "extract_incident",
+    "classify_incident",
+    "route_incident",
+    "retrieve_history",
+    "reproduce_incident",
+    "gpu_diagnostics",
+    "training_diagnostics",
+    "source_inspection",
+    "debate_entry",
+    "gpu_specialist",
+    "ml_specialist",
+    "code_specialist",
+    "aggregate_opinions",
+    "increment_round",
+    "consensus_round",
+    "run_experiment",
+    "debate_exit",
+    "recommend",
+    "patch_proposal",
+    "approval_gate",
+    "apply_patch",
+    "verify",
+    "final_report",
+}
+
 
 def _run(settings_factory, payload: dict, repo: Path, tmp_path: Path, tools: str):
     settings = settings_factory(
@@ -133,3 +163,9 @@ def test_fixture_and_live_tools_share_the_same_pipeline(settings_factory, tmp_pa
     assert fixture_context.budgets.used["experiments"] == 1
     assert live_context.budgets.used["experiments"] == 1
     assert live_context.budgets.used["specialist_calls"] == fixture_context.budgets.used["specialist_calls"]
+
+    # The diagram is only honest if these nodes ran, not merely if they exist.
+    fixture_nodes = {event["node"] for event in fixture_context.emitted_events}
+    live_nodes = {event["node"] for event in live_context.emitted_events}
+    assert _EXPECTED_NODES <= fixture_nodes
+    assert _EXPECTED_NODES <= live_nodes

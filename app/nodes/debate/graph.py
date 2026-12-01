@@ -61,11 +61,13 @@ def forge_tool(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str,
             "current_node": "forge_tool",
         }
 
+    message = "tool forging is not enabled in this build; no tool was created"
+    ctx.emit("forge_tool", message)
     return {
         "errors": [
             {
                 "node": "forge_tool",
-                "error": "tool forging is not enabled in this build; no tool was created",
+                "error": message,
             }
         ],
         "current_node": "forge_tool",

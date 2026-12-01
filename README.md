@@ -105,6 +105,25 @@ intake → preprocess/redact → SIE extract → SIE classify → route
 The main graph is in `app/graph/builder.py`; the debate subgraph is in
 `app/nodes/debate/graph.py`.
 
+### The diagram is checked, not drawn by hand
+
+![WarpTrace pipeline](docs/graph.png)
+
+`scripts/draw_graph.py` declares the node and edge sets explicitly, refuses to
+draw an undeclared edge, and fails if a declared edge is missing. The test suite
+compiles both graphs and asserts those sets are exactly the compiled topology:
+
+```powershell
+venv\Scripts\python.exe -m pytest tests/test_diagram_conformance.py -q
+venv\Scripts\python.exe scripts\draw_graph.py
+```
+
+The end-to-end test also asserts that the demo incident actually executes the
+happy-path nodes, and `tests/test_branches.py` drives the branches the demo does
+not take (`human_review`, `retry_prepare`, `forge_tool`, and `decide_next`).
+`forge_tool` is drawn as a placeholder because that is what it is: it records a
+refusal and creates nothing.
+
 ### Evidence weighting
 
 Every observation is written to one ledger with a fixed weight:
@@ -219,9 +238,10 @@ venv\Scripts\python.exe -m mypy
 ```
 
 The suite covers reducers, ledger arithmetic, path/command/patch policy,
-redaction, the verifier matrix, the HTTP approval flow, and an end-to-end parity
-test that runs the same incident with fixture tools and live tools and asserts
-that only provenance and the verdict differ.
+redaction, the verifier matrix, the HTTP approval flow, diagram conformance
+against the compiled graphs, the branches the demo does not take, and an
+end-to-end parity test that runs the same incident with fixture tools and live
+tools and asserts that only provenance and the verdict differ.
 
 The `slow` marker covers the two end-to-end runs. Everything else is fast.
 

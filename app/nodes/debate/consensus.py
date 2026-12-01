@@ -28,6 +28,7 @@ _ALLOWED_EXPERIMENTS = {"benchmark_config_override"}
 def debate_entry(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any]:
     ctx = runtime.context
     ctx.budgets.consume("debate_rounds")
+    ctx.emit("debate_entry", "debate opened with three specialists")
     return {
         "debate_round": 1,
         "dissent": [],
@@ -66,7 +67,7 @@ def increment_round(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict
             "debate_exit_reason": "debate round budget exhausted",
             "current_node": "increment_round",
         }
-    ctx.emit("debate", f"advancing to debate round {current + 1}", round=current + 1)
+    ctx.emit("increment_round", f"advancing to debate round {current + 1}", round=current + 1)
     return {"debate_round": current + 1, "current_node": "increment_round"}
 
 
