@@ -120,12 +120,25 @@ class EvidenceLedger:
                 return item.model_dump()
         return None
 
+    @staticmethod
+    def _citation_name(raw: object) -> str:
+        """Recover the observation name from a citation.
+
+        Prompts render the catalogue as ``- name | weight N | mode | summary``.
+        Models routinely copy the whole rendered line instead of the bare name.
+        Only the name before the first pipe is significant; everything after it
+        is display metadata and must never create a second lookup key.
+        """
+        return str(raw).split("|", 1)[0].strip().lstrip("-").strip()
+
     def resolve(self, keys: Iterable[str]) -> list[str]:
         """Map observation names to evidence IDs, dropping anything unobserved."""
         resolved: list[str] = []
+        seen: set[str] = set()
         for key in keys:
-            item = self.by_key(key)
-            if item is not None:
+            item = self.by_key(self._citation_name(key))
+            if item is not None and item["evidence_id"] not in seen:
+                seen.add(item["evidence_id"])
                 resolved.append(item["evidence_id"])
         return resolved
 

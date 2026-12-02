@@ -71,6 +71,35 @@ def test_resolve_maps_names_and_drops_invented_ones() -> None:
     assert resolved == [gpu["evidence_id"], code["evidence_id"]]
 
 
+def test_resolve_accepts_rendered_catalogue_lines_without_double_counting() -> None:
+    ledger = _ledger()
+    gpu = ledger.add(
+        key="gpu.profile",
+        source="profiler",
+        kind="gpu",
+        summary="idle 60%",
+        weight_class="measurement",
+    )
+    code = ledger.add(
+        key="code.diff",
+        source="git",
+        kind="source",
+        summary="one file changed",
+        weight_class="repository",
+    )
+
+    resolved = ledger.resolve(
+        [
+            "- gpu.profile | weight 3 | live | idle 60%",
+            "gpu.profile",
+            "code.diff | weight 2 | live | one file changed",
+            "gpu.invented | weight 3 | live | never observed",
+        ]
+    )
+
+    assert resolved == [gpu["evidence_id"], code["evidence_id"]]
+
+
 def test_support_score_counts_only_observed_evidence() -> None:
     ledger = _ledger()
     gpu = ledger.add(

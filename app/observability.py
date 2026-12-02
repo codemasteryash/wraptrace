@@ -68,6 +68,7 @@ def config_fingerprint(settings: Settings) -> dict[str, Any]:
             "redactor": settings.sie_model_redactor,
             "frontier": settings.frontier_model,
             "frontier_provider": settings.frontier_provider,
+            "frontier_max_tokens": settings.frontier_max_tokens,
         },
         "budgets": {
             "max_repair_attempts": settings.max_repair_attempts,

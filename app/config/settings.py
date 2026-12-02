@@ -41,6 +41,10 @@ class Settings(BaseSettings):
     frontier_model: str = ""
     frontier_base_url: str = ""
     frontier_timeout_s: float = 120.0
+    # SIE's OpenAI-compatible gateway defaults to a 1024-token completion cap,
+    # which truncates structured debate turns. An explicit cap is honoured by
+    # every supported provider.
+    frontier_max_tokens: int = 8192
 
     # --- Tool layer ------------------------------------------------------
     # The tool layer has no API key of its own, so its mode is explicit.

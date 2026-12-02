@@ -309,6 +309,8 @@ Rules:
   hypotheses. "Collect more data" is not an experiment.
 - Choose PROPOSE_PATCH only when the root cause is supported by at least one
   weight-3 measurement and at least one repository fact.
+- Cite observations by their bare catalogue name: the text before the first
+  "|". Never cite the rendered line, the weight, or an evidence ID.
 - Never claim a measurement that is absent from the catalogue.
 
 Return one JSON object:

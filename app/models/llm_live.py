@@ -28,6 +28,7 @@ class LiveLLMFactory:
             "api_key": self._settings.frontier_api_key,
             "temperature": 0.0,
             "timeout": self._settings.frontier_timeout_s,
+            "max_tokens": self._settings.frontier_max_tokens,
         }
         if self._settings.frontier_base_url:
             kwargs["base_url"] = self._settings.frontier_base_url

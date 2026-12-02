@@ -126,6 +126,34 @@ def test_live_frontier_requires_an_explicit_model(settings_factory) -> None:
         )
 
 
+def test_live_frontier_passes_an_explicit_output_cap(monkeypatch, settings_factory) -> None:
+    """SIE's gateway truncates at 1024 tokens unless the request sets a cap."""
+    pytest.importorskip("langchain_openai")
+    captured: dict[str, object] = {}
+
+    class StubChatOpenAI:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr("langchain_openai.ChatOpenAI", StubChatOpenAI)
+
+    from app.models.llm_live import LiveLLMFactory
+
+    factory = LiveLLMFactory(
+        settings_factory(
+            frontier_provider="openai",
+            frontier_api_key="sk-proj-realkey",
+            frontier_model="test-model",
+            frontier_max_tokens=4096,
+        )
+    )
+    model = factory.for_role("gpu_specialist")
+
+    assert isinstance(model, StubChatOpenAI)
+    assert captured["model"] == "test-model"
+    assert captured["max_tokens"] == 4096
+
+
 def test_missing_key_never_degrades_to_fixture(settings_factory) -> None:
     """The failure mode that would destroy trust: silence."""
     with pytest.raises(ConfigError):
