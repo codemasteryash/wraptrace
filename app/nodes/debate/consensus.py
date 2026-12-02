@@ -15,7 +15,7 @@ from langgraph.runtime import Runtime
 from app.graph.context import RunContext
 from app.graph.state import WarpTraceState
 from app.models.errors import BudgetExhausted
-from app.models.schemas import ConsensusPlan
+from app.models.schemas import ConsensusPlan, ToolProposal
 from app.nodes.common import call_tool, record_tool_result
 from app.nodes.debate.aggregate import SUPPORT_THRESHOLD, build_support_table, latest_opinions
 from app.nodes.debate.parsing import OutputParseError, content_text, parse_model
@@ -32,6 +32,8 @@ def debate_entry(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[st
     return {
         "debate_round": 1,
         "dissent": [],
+        "critiques": [],
+        "critique_responses": [],
         "investigation_experiments": [],
         "current_node": "debate_entry",
     }
@@ -93,6 +95,8 @@ def consensus_round(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict
         support_table=support_table,
         round_number=int(state.get("debate_round") or 1),
         remaining_experiments=ctx.budgets.remaining("experiments"),
+        critiques=state.get("critiques", []),
+        critique_responses=state.get("critique_responses", []),
     )
 
     try:
@@ -164,6 +168,18 @@ def consensus_round(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict
         next_action = "RECOMMEND"
         reason_suffix += " Forge budget is exhausted."
 
+    requested_tool: ToolProposal | None = None
+    if next_action == "FORGE_TOOL":
+        if turn.requested_tool is None:
+            next_action = "RECOMMEND"
+            reason_suffix += " FORGE_TOOL was requested without a tool proposal."
+        else:
+            try:
+                requested_tool = ToolProposal.model_validate(turn.requested_tool)
+            except Exception as exc:  # noqa: BLE001 - untrusted model output
+                next_action = "RECOMMEND"
+                reason_suffix += f" Tool proposal was invalid: {exc}."
+
     plan = ConsensusPlan(
         status=status,  # type: ignore[arg-type]
         agreed_diagnosis=turn.agreed_diagnosis,
@@ -174,6 +190,7 @@ def consensus_round(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict
         next_action=next_action,  # type: ignore[arg-type]
         selected_experiment=turn.selected_experiment,
         experiment_overrides=turn.experiment_overrides,
+        requested_tool=requested_tool,
         rationale=(turn.rationale + reason_suffix).strip(),
     )
 
@@ -200,7 +217,7 @@ def decide_next(state: WarpTraceState, runtime: Runtime[RunContext]) -> str:
     if action == "EXPERIMENT" and not ctx.budgets.exhausted("experiments"):
         return "run_experiment"
     if action == "FORGE_TOOL" and not ctx.budgets.exhausted("forged_tools"):
-        return "forge_tool"
+        return "toolforge"
     return "debate_exit"
 
 
@@ -240,6 +257,11 @@ def run_experiment(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[
         "metrics": result.get("metrics"),
         "evidence_id": evidence["evidence_id"],
         "source_mode": evidence["source_mode"],
+        "artifact_path": result.get("artifact_path"),
+        "config_path": result.get("config_path"),
+        "command": result.get("command"),
+        "exit_code": result.get("exit_code"),
+        "elapsed_s": result.get("elapsed_s"),
     }
 
     ctx.emit(

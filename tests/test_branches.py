@@ -11,7 +11,6 @@ from types import SimpleNamespace
 from typing import Any
 
 from app.nodes.debate.consensus import decide_next
-from app.nodes.debate.graph import forge_tool
 from app.nodes.recommend import human_review
 from app.nodes.route import after_route
 from app.nodes.verify import retry_prepare, retry_router
@@ -46,21 +45,9 @@ def test_decide_next_routes_each_plan_action() -> None:
     runtime = _runtime()
 
     assert decide_next({"consensus_plan": {"next_action": "EXPERIMENT"}}, runtime) == "run_experiment"
-    assert decide_next({"consensus_plan": {"next_action": "FORGE_TOOL"}}, runtime) == "forge_tool"
+    assert decide_next({"consensus_plan": {"next_action": "FORGE_TOOL"}}, runtime) == "toolforge"
     assert decide_next({"consensus_plan": {"next_action": "PROPOSE_PATCH"}}, runtime) == "debate_exit"
     assert decide_next({}, runtime) == "debate_exit"
-
-
-def test_forge_tool_refuses_instead_of_faking_a_tool() -> None:
-    runtime = _runtime()
-
-    result = forge_tool({}, runtime)
-
-    assert runtime.context.budgets.used["forged_tools"] == 1
-    assert result["current_node"] == "forge_tool"
-    assert "not enabled" in result["errors"][0]["error"]
-    assert "no tool was created" in result["errors"][0]["error"]
-    assert runtime.context.events[-1]["node"] == "forge_tool"
 
 
 def test_retry_prepare_counts_the_attempt() -> None:
@@ -77,12 +64,69 @@ def test_retry_router_stops_when_the_budget_is_spent() -> None:
     runtime = _runtime()
 
     assert retry_router({"verification_result": {"status": "PASS"}}, runtime) == "final_report"
-    assert retry_router({"verification_result": {"status": "REJECT"}, "repair_attempt": 0}, runtime) == (
-        "retry_prepare"
+    for category in (
+        "BUILD_FAILURE",
+        "CORRECTNESS_FAILURE",
+        "QUALITY_REGRESSION",
+        "PERFORMANCE_REGRESSION",
+    ):
+        assert (
+            retry_router(
+                {
+                    "verification_result": {"status": "REJECT", "failure_category": category},
+                    "repair_attempt": 0,
+                },
+                runtime,
+            )
+            == "retry_prepare"
+        )
+    assert (
+        retry_router(
+            {
+                "verification_result": {"status": "REJECT", "failure_category": "BUILD_FAILURE"},
+                "repair_attempt": 2,
+            },
+            runtime,
+        )
+        == "final_report"
     )
-    assert retry_router({"verification_result": {"status": "REJECT"}, "repair_attempt": 2}, runtime) == (
-        "final_report"
+    assert (
+        retry_router(
+            {
+                "verification_result": {"status": "REJECT", "failure_category": "INCONCLUSIVE"},
+                "repair_attempt": 0,
+            },
+            runtime,
+        )
+        == "final_report"
     )
+
+
+def test_retry_prepare_carries_the_failure_evidence() -> None:
+    runtime = _runtime()
+    result = retry_prepare(
+        {
+            "repair_attempt": 0,
+            "verification_result": {
+                "status": "REJECT",
+                "failure_category": "PERFORMANCE_REGRESSION",
+                "failure_evidence_ids": ["VERIFY-004"],
+                "gates": [
+                    {"gate": "performance", "passed": False, "mandatory": True, "detail": "still slow"},
+                    {"gate": "build", "passed": True, "mandatory": True, "detail": "ok"},
+                ],
+            },
+        },
+        runtime,
+    )
+
+    assert result["repair_attempt"] == 1
+    retry = result["retry_context"]
+    assert retry["failure_category"] == "PERFORMANCE_REGRESSION"
+    assert retry["failure_evidence_ids"] == ["VERIFY-004"]
+    assert [gate["gate"] for gate in retry["failed_gates"]] == ["performance"]
+    assert "Throughput" in retry["instruction"]
+    assert runtime.context.events[-1]["node"] == "retry_prepare"
 
 
 def test_human_review_is_a_real_terminal_branch() -> None:

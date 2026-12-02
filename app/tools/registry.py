@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from langchain_core.tools import BaseTool, StructuredTool
+from pydantic import BaseModel
 
 from app.config.providers import LayerMode, ProviderModes
 from app.config.settings import Settings
@@ -48,6 +49,9 @@ class ToolSpec:
     agents: tuple[str, ...]
     description: str
     fn: Callable[..., dict[str, Any]] = field(repr=False, default=None)  # type: ignore[assignment]
+    origin: str = "builtin"
+    artifact_path: str | None = None
+    source_sha256: str | None = None
 
 
 class ToolRegistry:
@@ -62,10 +66,21 @@ class ToolRegistry:
         fn: Callable[..., dict[str, Any]],
         permission_level: int,
         agents: tuple[str, ...],
+        origin: str = "builtin",
+        artifact_path: str | None = None,
+        source_sha256: str | None = None,
+        args_schema: type[BaseModel] | None = None,
     ) -> None:
         if permission_level > 1:
             raise ValueError(f"tool {name}: permission level {permission_level} cannot be exposed to agents")
-        tool = StructuredTool.from_function(func=fn, name=name, description=description)
+        if name in self._specs:
+            raise ValueError(f"tool {name} is already registered")
+        tool = StructuredTool.from_function(
+            func=fn,
+            name=name,
+            description=description,
+            args_schema=args_schema,
+        )
         self._specs[name] = ToolSpec(
             name=name,
             tool=tool,
@@ -73,6 +88,33 @@ class ToolRegistry:
             agents=agents,
             description=description,
             fn=fn,
+            origin=origin,
+            artifact_path=artifact_path,
+            source_sha256=source_sha256,
+        )
+
+    def add_generated(
+        self,
+        *,
+        name: str,
+        description: str,
+        fn: Callable[..., dict[str, Any]],
+        agents: tuple[str, ...],
+        artifact_path: str,
+        source_sha256: str,
+        args_schema: type[BaseModel] | None = None,
+    ) -> None:
+        """Register a Toolforge tool. The source path and digest are part of the spec."""
+        self.add(
+            name=name,
+            description=description,
+            fn=fn,
+            permission_level=1,
+            agents=agents,
+            origin="toolforge",
+            artifact_path=artifact_path,
+            source_sha256=source_sha256,
+            args_schema=args_schema,
         )
 
     def names(self) -> list[str]:
@@ -100,6 +142,9 @@ class ToolRegistry:
                 "description": spec.description,
                 "permission_level": spec.permission_level,
                 "agents": list(spec.agents),
+                "origin": spec.origin,
+                "artifact_path": spec.artifact_path,
+                "source_sha256": spec.source_sha256,
             }
             for spec in self._specs.values()
         ]

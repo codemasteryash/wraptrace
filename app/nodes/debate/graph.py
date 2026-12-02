@@ -6,14 +6,24 @@ Shape:
                                    │
                             aggregate_opinions
                                    │
-                    round < max ───┴──► increment_round ──Send×3──┐
-                                   │                              │
-                            consensus_round ◄─────────────────────┘
+                    round < max ───┴──► increment_round
+                                   │          │
+                                   │   cross_agent_critique
+                                   │          │
+                                   │   specialist_response
+                                   │          │
+                                   │   aggregate_opinions
+                                   │
+                            consensus_round ◄── (round = max)
                                    │
                             decide_next
-                             ├─ experiment ──► consensus_round
-                             ├─ forge ───────► consensus_round
-                             └─ exit ────────► END
+                             ├─ experiment ──► run_experiment ──► consensus_round
+                             ├─ forge ───────► toolforge ───────► consensus_round
+                             └─ exit ────────► debate_exit ─────► END
+
+The Toolforge branch is a real subgraph: proposal, build, static validation,
+sandbox execution, registration and evidence. A rejection anywhere in the chain
+is recorded as evidence and the debate continues with what actually happened.
 """
 
 from __future__ import annotations
@@ -25,7 +35,6 @@ from langgraph.runtime import Runtime
 
 from app.graph.context import RunContext
 from app.graph.state import WarpTraceState
-from app.models.errors import BudgetExhausted
 from app.nodes.debate.aggregate import aggregate_opinions
 from app.nodes.debate.consensus import (
     after_aggregate,
@@ -37,41 +46,14 @@ from app.nodes.debate.consensus import (
     increment_round,
     run_experiment,
 )
-from app.nodes.debate.specialist import run_specialist
+from app.nodes.debate.specialist import run_critique, run_response, run_specialist
+from app.toolforge.graph import build_toolforge_graph
 
 
 def after_increment(state: WarpTraceState, runtime: Runtime[RunContext]) -> Any:
     if state.get("debate_exit_reason"):
         return "consensus_round"
-    return fan_out(state)
-
-
-def forge_tool(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any]:
-    """Placeholder until the Toolforge subgraph is wired.
-
-    It refuses rather than pretending a tool was built. The consensus loop then
-    continues with the refusal recorded, and the run exits honestly.
-    """
-    ctx = runtime.context
-    try:
-        ctx.budgets.consume("forged_tools")
-    except BudgetExhausted as exc:
-        return {
-            "errors": [{"node": "forge_tool", "error": str(exc)}],
-            "current_node": "forge_tool",
-        }
-
-    message = "tool forging is not enabled in this build; no tool was created"
-    ctx.emit("forge_tool", message)
-    return {
-        "errors": [
-            {
-                "node": "forge_tool",
-                "error": message,
-            }
-        ],
-        "current_node": "forge_tool",
-    }
+    return "cross_agent_critique"
 
 
 def build_debate_graph():
@@ -83,9 +65,11 @@ def build_debate_graph():
     graph.add_node("code_specialist", run_specialist)
     graph.add_node("aggregate_opinions", aggregate_opinions)
     graph.add_node("increment_round", increment_round)
+    graph.add_node("cross_agent_critique", run_critique)
+    graph.add_node("specialist_response", run_response)
     graph.add_node("consensus_round", consensus_round)
     graph.add_node("run_experiment", run_experiment)
-    graph.add_node("forge_tool", forge_tool)
+    graph.add_node("toolforge", build_toolforge_graph())
     graph.add_node("debate_exit", debate_exit)
 
     graph.add_edge(START, "debate_entry")
@@ -106,22 +90,24 @@ def build_debate_graph():
     graph.add_conditional_edges(
         "increment_round",
         after_increment,
-        ["gpu_specialist", "ml_specialist", "code_specialist", "consensus_round"],
+        ["cross_agent_critique", "consensus_round"],
     )
+    graph.add_edge("cross_agent_critique", "specialist_response")
+    graph.add_edge("specialist_response", "aggregate_opinions")
     graph.add_conditional_edges(
         "consensus_round",
         decide_next,
         {
             "run_experiment": "run_experiment",
-            "forge_tool": "forge_tool",
+            "toolforge": "toolforge",
             "debate_exit": "debate_exit",
         },
     )
     graph.add_edge("run_experiment", "consensus_round")
-    graph.add_edge("forge_tool", "consensus_round")
+    graph.add_edge("toolforge", "consensus_round")
     graph.add_edge("debate_exit", END)
 
     return graph.compile(name="warptrace-debate")
 
 
-__all__ = ["build_debate_graph", "forge_tool"]
+__all__ = ["build_debate_graph"]

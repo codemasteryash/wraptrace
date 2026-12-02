@@ -95,9 +95,12 @@ intake → preprocess/redact → SIE extract → SIE classify → route
       → history, reproduction, GPU, training, source diagnostics (fan-out)
       → debate subgraph
             round 1: three specialists with their own read-only tools
-            round 2: cross-critique
+            round 2: cross-agent critique, then each specialist answers the
+                     critiques aimed at its own hypotheses
             consensus: support floor, contradiction check, dissent preserved
             optional: one discriminating experiment (config override)
+            optional: Toolforge builds, sandboxes, registers, and runs one
+                      whitelisted numeric tool when a calculation is missing
       → recommend → patch author → approval gate
       → apply in an isolated git worktree → four verification gates → report
 ```
@@ -120,9 +123,9 @@ venv\Scripts\python.exe scripts\draw_graph.py
 
 The end-to-end test also asserts that the demo incident actually executes the
 happy-path nodes, and `tests/test_branches.py` drives the branches the demo does
-not take (`human_review`, `retry_prepare`, `forge_tool`, and `decide_next`).
-`forge_tool` is drawn as a placeholder because that is what it is: it records a
-refusal and creates nothing.
+not take (`human_review`, `retry_prepare`, `toolforge`, and `decide_next`).
+Toolforge is a real seven-stage subgraph: proposal, validation, source
+generation, sandbox execution, registration, execution, and evidence.
 
 ### Evidence weighting
 
@@ -158,6 +161,101 @@ The verdict matrix is deterministic:
 - all mandatory gates pass on live evidence → `PASS`.
 
 The verifier is the only component allowed to return `PASS`.
+
+### Repair routing
+
+A rejection is not a generic retry. `app/verification/verifier.py` classifies it,
+and `app/nodes/verify.py` retries only categories another patch can plausibly
+fix:
+
+| Category | Retryable | Meaning |
+|---|---|---|
+| `BUILD_FAILURE` | yes | the patched tree did not run |
+| `CORRECTNESS_FAILURE` | yes | outputs changed beyond tolerance |
+| `QUALITY_REGRESSION` | yes | validation quality dropped |
+| `PERFORMANCE_REGRESSION` | yes | throughput still below baseline |
+| `INCONCLUSIVE` | no | fixture evidence cannot prove a live claim |
+| `FIXTURE_BLOCKED` | no | a mandatory gate consumed recorded evidence |
+| `UNKNOWN` | no | no actionable gate failure |
+
+The retry context carries the category, the failed gate rows, the failure
+evidence IDs, the previous patch, and a category-specific repair instruction.
+The repair budget is bounded by `MAX_REPAIR_ATTEMPTS`.
+
+### Toolforge: build, sandbox, register, execute
+
+Toolforge runs only when consensus selects `FORGE_TOOL` and supplies a
+`requested_tool`. The model does **not** author Python. It authors a typed
+numeric expression in a fixed DSL (`input`, `const`, `add`, `sub`, `mul`,
+`div`), and the builder compiles that expression into a fixed Python template. The restriction is deliberate: validation stays decidable instead of
+depending on an AST allowlist trying to outguess generated code.
+
+The subgraph is seven real stages:
+
+```text
+tool_proposal → tool_builder → tool_validator → tool_sandbox
+              → tool_register → tool_execute → tool_evidence
+```
+
+- **Validation** checks the name, input/output schemas, declared inputs,
+  expression depth and node count, and every input binding. Bindings are dotted
+  selectors inside `reproduction_result`, `incident_metadata`,
+  `specialist_decision`, or `verification_result` — never environment variables,
+  files, or network access.
+- **Generation** writes a real module and scans its source with an AST policy
+  before anything runs.
+- **Sandbox** runs the module in a separate process with `python -I -S`, a clean
+  environment, a dedicated working directory, a wall-clock timeout, and a
+  JSON `{"value": number}` stdout contract. It runs a synthetic case and the
+  actual bound inputs.
+- **Registration** adds the tool to the per-run registry for the requesting
+  agent only, with its source hash and artifact path.
+- **Execution** records the returned value as evidence. A computation has weight
+  1: it is reproducible, but it is not a measurement of the system.
+- A rejected proposal is recorded as untrusted evidence with weight 0, and no
+  tool is registered.
+
+`tests/test_toolforge.py` executes the compiled subgraph, including the accepted
+path, a forbidden binding, a runtime division by zero caught by the sandbox, and
+source-scanner rejection.
+
+### MCP tool access
+
+An external MCP server can be attached to a run. It is a real subprocess
+speaking MCP over stdio, not an in-process function wearing an MCP label.
+
+```powershell
+$env:WARPTRACE_MCP_SERVER = "app.mcp.server"
+$env:WARPTRACE_MCP_AGENTS = "code_specialist"
+$env:WARPTRACE_MCP_TOOLS  = "read_repository_file,list_repository_files,repository_summary"
+```
+
+At run setup the runtime launches `python -m <module> --repo-root <repo>`, lists
+the server's tools over MCP, filters them through the allowlist, and registers
+only those for the configured agents. Every call consumes the `mcp_calls`
+budget and is timed. A configured server that cannot start is a hard error; the
+run never silently degrades to no tools.
+
+`app/mcp/server.py` is a real read-only server for the investigated repository.
+It enforces the same `PathPolicy` as the in-process tools, so a path escape is
+refused on the server side. `tests/test_mcp.py` launches it as a subprocess,
+discovers its tools, calls them, and checks the allowlist and path policy.
+
+### Observability and reproducibility
+
+Each run writes three separate artifacts under `artifacts/<run_id>/`:
+
+- `manifest.json` — mode resolution, Python/platform, non-secret configuration
+  fingerprint, incident text hash, base/target revisions, and the full executed
+  graph node list, including subgraph paths. Credentials are excluded by
+  construction: the manifest is built from an allowlist, not by dumping settings.
+- `events.jsonl` — append-only events with `ts`, `run_id`, `node`, `message`, and
+  optional structured fields, written while the run is executing.
+- `metrics.json` — counters and observations with labels kept in the key
+  (`llm_calls{role=gpu_specialist,turn=critique}`), plus the budget snapshot.
+
+`report.json` embeds the metrics and the ledger, so the evidence and the cost of
+producing it travel together.
 
 ## Provider modes and the fake-key contract
 
@@ -222,8 +320,12 @@ These checks run before a filesystem read, a subprocess, or `git apply`:
   before text reaches a model.
 - **Human gate** — the patch is not applied until approval, unless approval is
   explicitly disabled for a demo.
+- **Toolforge** — fixed expression grammar, schema/input validation, AST scan,
+  separate-process sandbox, and a per-run registration for one agent.
+- **MCP** — tool allowlist, configured agents only, per-call budget, server-side
+  path policy, and a hard failure when a configured server is unreachable.
 - **Budgets** — repair attempts, tool steps, debate rounds, specialist calls,
-  experiments, and forged tools are bounded.
+  experiments, MCP calls, generated-tool calls, and forged tools are bounded.
 
 The unsafe-action tests live in `tests/test_policy.py` and
 `tests/test_redaction.py`.
@@ -238,10 +340,12 @@ venv\Scripts\python.exe -m mypy
 ```
 
 The suite covers reducers, ledger arithmetic, path/command/patch policy,
-redaction, the verifier matrix, the HTTP approval flow, diagram conformance
-against the compiled graphs, the branches the demo does not take, and an
-end-to-end parity test that runs the same incident with fixture tools and live
-tools and asserts that only provenance and the verdict differ.
+redaction, the verifier matrix and failure categories, the HTTP approval flow,
+diagram conformance against the compiled graphs, the branches the demo does not
+take, critique/response grounding, the Toolforge subgraph, the real MCP client
+and server, manifest/metrics/event-log artifacts, and an end-to-end parity test
+that runs the same incident with fixture tools and live tools and asserts that
+only provenance and the verdict differ.
 
 The `slow` marker covers the two end-to-end runs. Everything else is fast.
 
@@ -253,10 +357,13 @@ app/
   config/         settings and the single mode-resolution function
   evidence/       artifact store and weighted evidence ledger
   graph/          state schema, runtime context, main graph builder
+  mcp/            real stdio client and read-only repository server
   models/         ports, schemas, live and fixture SIE/LLM implementations
   nodes/          intake through report, plus the debate subgraph
+  toolforge/      expression schema, compiler, sandbox, and build subgraph
   tools/          policy, registry, git/GPU/training tools
-  verification/   deterministic gates and verdict matrix
+  verification/   deterministic gates, failure categories, verdict matrix
+  observability.py  manifest, labelled metrics, JSONL event log
 fixtures/
   repo_src/       the two-commit demo repository's tracked sources
   repo/           the built demo repository (generated, with git history)
@@ -274,9 +381,11 @@ docs/
 
 ## Known limitations
 
-- **Toolforge is a deliberate placeholder.** The debate can select `FORGE_TOOL`,
-  and the node records an explicit refusal instead of pretending a tool was
-  built. The sandboxed code-generation pipeline from the plan is not implemented.
+- **Toolforge computes, it does not read or execute.** The forge supports one
+  pure numeric expression tool over already-recorded state. Repository reads,
+  shell execution, and file writes remain in-process tools under policy.
+- **The bundled MCP server is read-only.** It exposes repository reads over
+  stdio. It intentionally has no write path and no credential.
 - **No live fixture capture.** Fixtures are curated and measured, not recorded
   from a live SIE/frontier account.
 - **In-process run manager.** Completed runs persist as artifacts; active runs

@@ -8,6 +8,7 @@ what decides PASS versus INCONCLUSIVE.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -56,6 +57,8 @@ _EXPECTED_NODES = {
     "ml_specialist",
     "code_specialist",
     "aggregate_opinions",
+    "cross_agent_critique",
+    "specialist_response",
     "increment_round",
     "consensus_round",
     "run_experiment",
@@ -123,6 +126,18 @@ def test_fixture_and_live_tools_share_the_same_pipeline(settings_factory, tmp_pa
         live_report["experiments"][0]["metrics"]["samples_per_second"]
     )
 
+    # The experiment record must be reproducible: artifact, generated config and
+    # the exact command for a live run; the fixture record names its recording.
+    fixture_experiment = fixture_report["experiments"][0]
+    live_experiment = live_report["experiments"][0]
+    assert fixture_experiment["artifact_path"] == "WT-001/experiment_num_workers_4.json"
+    assert fixture_experiment["source_mode"] == "fixture"
+    assert live_experiment["source_mode"] == "live"
+    assert live_experiment["artifact_path"]
+    assert live_experiment["config_path"]
+    assert live_experiment["command"][1] == "train.py"
+    assert live_experiment["exit_code"] == 0
+
     # Provenance is the only difference that matters.
     assert fixture_report["layer_modes"] == {
         "run_mode": "fixture",
@@ -169,3 +184,31 @@ def test_fixture_and_live_tools_share_the_same_pipeline(settings_factory, tmp_pa
     live_nodes = {event["node"] for event in live_context.emitted_events}
     assert _EXPECTED_NODES <= fixture_nodes
     assert _EXPECTED_NODES <= live_nodes
+
+    # Round two is two real model turns per agent, and both are persisted.
+    for result, context in (
+        (fixture_result, fixture_context),
+        (live_result, live_context),
+    ):
+        assert len(result["critiques"]) == 6
+        assert len(result["critique_responses"]) == 6
+        assert all(critique["evidence_ids"] for critique in result["critiques"])
+        assert {response["response"] for response in result["critique_responses"]} <= {
+            "ACCEPT",
+            "REJECT",
+            "PARTIAL",
+        }
+
+        assert context.manifest_path is not None
+        manifest = json.loads(
+            Path(context.artifacts.path_for(context.manifest_path)).read_text(encoding="utf-8")
+        )
+        assert "cross_agent_critique" in {node.rsplit(":", 1)[-1] for node in manifest["graph_nodes"]}
+        assert "specialist_response" in {node.rsplit(":", 1)[-1] for node in manifest["graph_nodes"]}
+        assert manifest["config"]["mcp"]["server"] is None
+
+        assert context.event_log is not None
+        events = context.event_log.read()
+        assert events
+        assert {"cross_agent_critique", "specialist_response"} <= {event["node"] for event in events}
+        assert Path(context.artifacts.path_for(f"{context.run_id}/metrics.json")).is_file()

@@ -46,6 +46,14 @@ class Settings(BaseSettings):
     # The tool layer has no API key of its own, so its mode is explicit.
     warptrace_tools: Literal["live", "fixture"] = "fixture"
 
+    # Optional external MCP server. Empty means "no external tools"; a configured
+    # server that cannot be reached is a hard error, never a silent degradation.
+    # The value is a Python module launched as ``python -m <module>``.
+    warptrace_mcp_server: str = ""
+    warptrace_mcp_agents: str = "code_specialist"
+    warptrace_mcp_tools: str = "read_repository_file,list_repository_files,repository_summary"
+    warptrace_mcp_timeout_s: float = 30.0
+
     # --- Paths -----------------------------------------------------------
     repository_root: Path = PROJECT_ROOT / "fixtures" / "repo"
     artifact_root: Path = PROJECT_ROOT / "artifacts"
@@ -61,6 +69,10 @@ class Settings(BaseSettings):
     max_tool_attempts: int = 2
     max_experiments: int = 3
     max_benchmark_steps: int = 20
+    max_mcp_calls: int = 20
+    max_generated_tool_calls: int = 20
+    toolforge_timeout_s: float = 5.0
+    toolforge_max_expression_depth: int = 8
 
     # --- Verification ----------------------------------------------------
     performance_noise_sigma: float = 2.0

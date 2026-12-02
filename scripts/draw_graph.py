@@ -102,15 +102,15 @@ DEBATE_EDGES: set[tuple[str, str]] = {
     ("code_specialist", "aggregate_opinions"),
     ("aggregate_opinions", "increment_round"),
     ("aggregate_opinions", "consensus_round"),
-    ("increment_round", "gpu_specialist"),
-    ("increment_round", "ml_specialist"),
-    ("increment_round", "code_specialist"),
+    ("increment_round", "cross_agent_critique"),
     ("increment_round", "consensus_round"),
+    ("cross_agent_critique", "specialist_response"),
+    ("specialist_response", "aggregate_opinions"),
     ("consensus_round", "run_experiment"),
-    ("consensus_round", "forge_tool"),
+    ("consensus_round", "toolforge"),
     ("consensus_round", "debate_exit"),
     ("run_experiment", "consensus_round"),
-    ("forge_tool", "consensus_round"),
+    ("toolforge", "consensus_round"),
     ("debate_exit", "d_end"),
 }
 
@@ -146,9 +146,11 @@ DEBATE_NODE_KEYS = {
     "code_specialist",
     "aggregate_opinions",
     "increment_round",
+    "cross_agent_critique",
+    "specialist_response",
     "consensus_round",
     "run_experiment",
-    "forge_tool",
+    "toolforge",
     "debate_exit",
     "d_end",
 }
@@ -556,10 +558,10 @@ def build_layout() -> None:
     add_node(Node("human_review", 880, 645, 180, 70, "human_review", "needs human", "human", badge="N05b"))
 
     # --- debate subgraph ----------------------------------------------
-    add_node(Node("d_start", 1690, 160, 0, 0, ""))
+    add_node(Node("d_start", 1690, 150, 0, 0, ""))
     add_node(
         Node(
-            "debate_entry", 1690, 225, 300, 64, "debate_entry", "load evidence + specialist briefs", "debate"
+            "debate_entry", 1690, 205, 300, 64, "debate_entry", "load evidence + specialist briefs", "debate"
         )
     )
     for key, x, line in [
@@ -567,12 +569,12 @@ def build_layout() -> None:
         ("ml_specialist", 1690, "training + metrics tools"),
         ("code_specialist", 2000, "git + source tools"),
     ]:
-        add_node(Node(key, x, 400, 230, 88, key, line, "debate"))
+        add_node(Node(key, x, 330, 230, 76, key, line, "debate"))
     add_node(
         Node(
             "aggregate_opinions",
             1690,
-            570,
+            455,
             320,
             64,
             "aggregate_opinions",
@@ -580,25 +582,60 @@ def build_layout() -> None:
             "debate",
         )
     )
-    add_node(Node("increment_round", 1690, 710, 270, 64, "increment_round", "round += 1", "debate"))
+    add_node(Node("increment_round", 1690, 565, 270, 60, "increment_round", "round += 1", "debate"))
+    add_node(
+        Node(
+            "cross_agent_critique",
+            1690,
+            675,
+            330,
+            64,
+            "cross_agent_critique",
+            "each agent reviews the other two",
+            "debate",
+        )
+    )
+    add_node(
+        Node(
+            "specialist_response",
+            1690,
+            785,
+            330,
+            64,
+            "specialist_response",
+            "answer critiques, revise hypotheses",
+            "debate",
+        )
+    )
     add_node(
         Node(
             "consensus_round",
             1690,
-            870,
-            340,
-            80,
+            900,
+            360,
+            78,
             "consensus_round",
             "support floor · contradictions · dissent",
             "debate",
         )
     )
     add_node(
-        Node("run_experiment", 1330, 1050, 260, 76, "run_experiment", "config override benchmark", "debate")
+        Node("run_experiment", 1330, 1070, 260, 76, "run_experiment", "config override benchmark", "debate")
     )
-    add_node(Node("forge_tool", 1690, 1050, 260, 76, "forge_tool", "placeholder: records refusal", "debate"))
-    add_node(Node("debate_exit", 2030, 1050, 230, 76, "debate_exit", "preserve dissent", "debate"))
-    add_node(Node("d_end", 2030, 1170, 0, 0, ""))
+    add_node(
+        Node(
+            "toolforge",
+            1690,
+            1070,
+            260,
+            76,
+            "toolforge",
+            "build · validate · sandbox · register",
+            "debate",
+        )
+    )
+    add_node(Node("debate_exit", 2030, 1070, 230, 76, "debate_exit", "preserve dissent", "debate"))
+    add_node(Node("d_end", 2030, 1190, 0, 0, ""))
 
 
 # ---------------------------------------------------------------------------
@@ -836,16 +873,16 @@ def main_routes() -> list[Route]:
 
 
 def debate_routes() -> list[Route]:
-    routes = [Route("d_start", "debate_entry", [(1690, 167), anchor("debate_entry", "top")])]
+    routes = [Route("d_start", "debate_entry", [(1690, 157), anchor("debate_entry", "top")])]
 
     for index, x in enumerate((1380, 1690, 2000)):
         routes.append(
             Route(
                 "debate_entry",
                 {1380: "gpu_specialist", 1690: "ml_specialist", 2000: "code_specialist"}[x],
-                [anchor("debate_entry", "bottom"), (1690, 300), (x, 300), (x, 356)],
+                [anchor("debate_entry", "bottom"), (1690, 265), (x, 265), (x, 292)],
                 "Send × 3" if index == 0 else "",
-                (1510, 286) if index == 0 else None,
+                (1510, 251) if index == 0 else None,
                 label_size=12,
             )
         )
@@ -855,9 +892,9 @@ def debate_routes() -> list[Route]:
             Route(
                 {1380: "gpu_specialist", 1690: "ml_specialist", 2000: "code_specialist"}[x],
                 "aggregate_opinions",
-                [(x, 444), (x, 500), (entry, 500), (entry, 538)],
+                [(x, 368), (x, 405), (entry, 405), (entry, 423)],
                 "opinions" if index == 0 else "",
-                (1810, 486) if index == 0 else None,
+                (1500, 391) if index == 0 else None,
                 label_size=12,
             )
         )
@@ -868,78 +905,102 @@ def debate_routes() -> list[Route]:
             "increment_round",
             [anchor("aggregate_opinions", "bottom"), anchor("increment_round", "top")],
             "round < max",
-            (1818, 640),
+            (1815, 511),
             label_size=12,
         ),
         Route(
             "aggregate_opinions",
             "consensus_round",
-            [anchor("aggregate_opinions", "right"), (2190, 570), (2190, 850), (1860, 850)],
+            [
+                anchor("aggregate_opinions", "right"),
+                (2200, 455),
+                (2200, 900),
+                anchor("consensus_round", "right"),
+            ],
             "round = max",
-            (2020, 556),
+            (2030, 441),
+            label_size=12,
+        ),
+        Route(
+            "increment_round",
+            "cross_agent_critique",
+            [anchor("increment_round", "bottom"), anchor("cross_agent_critique", "top")],
+            "next round",
+            (1815, 619),
             label_size=12,
         ),
         Route(
             "increment_round",
             "consensus_round",
-            [anchor("increment_round", "bottom"), anchor("consensus_round", "top")],
+            [anchor("increment_round", "left"), (1110, 565), (1110, 830), (1600, 830), (1600, 861)],
             "exit reason",
-            (1818, 786),
+            (1200, 551),
             label_size=12,
         ),
+        Route(
+            "cross_agent_critique",
+            "specialist_response",
+            [anchor("cross_agent_critique", "bottom"), anchor("specialist_response", "top")],
+            "critiques",
+            (1815, 730),
+            label_size=12,
+        ),
+        Route(
+            "specialist_response",
+            "aggregate_opinions",
+            [
+                anchor("specialist_response", "left"),
+                (1460, 785),
+                (1460, 455),
+                anchor("aggregate_opinions", "left"),
+            ],
+            "responses",
+            (1396, 760),
+            label_size=12,
+            label_anchor="rm",
+        ),
     ]
-
-    for index, x in enumerate((1440, 1640, 1940)):
-        routes.append(
-            Route(
-                "increment_round",
-                {1440: "gpu_specialist", 1640: "ml_specialist", 1940: "code_specialist"}[x],
-                [anchor("increment_round", "left"), (1210, 710), (1210, 330), (x, 330), (x, 356)],
-                "next round · Send × 3" if index == 0 else "",
-                (1360, 316) if index == 0 else None,
-                label_size=12,
-            )
-        )
 
     routes += [
         Route(
             "consensus_round",
             "run_experiment",
-            [(1520, 890), (1330, 890), anchor("run_experiment", "top")],
+            [(1560, 939), (1560, 985), (1330, 985), anchor("run_experiment", "top")],
             "EXPERIMENT",
-            (1420, 876),
+            (1440, 971),
             label_size=12,
         ),
         Route(
             "consensus_round",
-            "forge_tool",
-            [anchor("consensus_round", "bottom"), anchor("forge_tool", "top")],
+            "toolforge",
+            [(1690, 939), anchor("toolforge", "top")],
             "FORGE_TOOL",
-            (1810, 960),
+            (1812, 985),
             label_size=12,
         ),
         Route(
             "consensus_round",
             "debate_exit",
-            [(1860, 890), (2030, 890), anchor("debate_exit", "top")],
+            [(1820, 939), (1820, 985), (2030, 985), anchor("debate_exit", "top")],
             "EXIT",
-            (1940, 876),
+            (1940, 971),
             label_size=12,
         ),
         Route(
             "run_experiment",
             "consensus_round",
-            [anchor("run_experiment", "left"), (1150, 1050), (1150, 850), (1520, 850)],
+            [anchor("run_experiment", "left"), (1150, 1070), (1150, 900), anchor("consensus_round", "left")],
             "evidence added",
-            (1300, 836),
+            (1165, 940),
             label_size=12,
+            label_anchor="lm",
         ),
         Route(
-            "forge_tool",
+            "toolforge",
             "consensus_round",
-            [anchor("forge_tool", "right"), (1880, 1050), (1880, 930), (1860, 930)],
+            [anchor("toolforge", "right"), (2140, 1070), (2140, 920), (1870, 920)],
         ),
-        Route("debate_exit", "d_end", [anchor("debate_exit", "bottom"), (2030, 1163)]),
+        Route("debate_exit", "d_end", [anchor("debate_exit", "bottom"), (2030, 1183)]),
     ]
     return routes
 
@@ -970,7 +1031,8 @@ def draw_footer(c: Canvas) -> None:
         40,
         1912,
         "N-numbers match docs/PLAN.md §7. N17 is the retry_router conditional plus the "
-        "retry_prepare node; forge_tool is a documented placeholder (records a refusal, creates no tool).",
+        "retry_prepare node; toolforge builds a pure numeric expression, validates it, runs it "
+        "in a separate process and registers it for the requesting agent.",
         font("ui", 13),
         MUTED,
         "lm",
@@ -1029,7 +1091,7 @@ def render(out: Path) -> Path:
         2260,
         1300,
         "Investigation debate — N11 subgraph",
-        "three specialists · two rounds · evidence-weighted consensus",
+        "three specialists · critique → response → consensus · Toolforge on request",
     )
 
     draw_routes(c, "main", main_routes())

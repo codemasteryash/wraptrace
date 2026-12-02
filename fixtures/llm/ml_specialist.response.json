@@ -1,0 +1,9 @@
+{
+  "role": "ml_specialist.response",
+  "model": "curated-fixture",
+  "turns": [
+    {
+      "content": "{\"responses\": [{\"critique_id\": \"C-gpu_specialist-2-1\", \"response\": \"REJECT\", \"justification\": \"training.metrics shows learning_rate is unchanged and the loss curve is still decreasing.\", \"observations\": [\"training.metrics\", \"code.config\"]}, {\"critique_id\": \"C-code_specialist-2-2\", \"response\": \"REJECT\", \"justification\": \"The diff changes loader configuration, not the optimiser learning rate.\", \"observations\": [\"code.diff\", \"code.config\"]}], \"revised_hypotheses\": [{\"hypothesis_id\": \"H-ML-1\", \"claim\": \"Training dynamics remain healthy; the regression is confined to throughput and is not an instability.\", \"confidence\": 0.86, \"supporting_observations\": [\"training.metrics\", \"training.nan_scan\", \"training.validation\"], \"contradicting_observations\": [\"code.config\"], \"proposed_experiments\": []}], \"requested_evidence\": [], \"proposed_next_actions\": []}"
+    }
+  ]
+}

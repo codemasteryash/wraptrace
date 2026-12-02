@@ -1,6 +1,7 @@
 # WarpTrace — Implementation Plan
 
-**Status:** planning only. No application code written yet.
+**Status:** implemented (2026-12-02). `README.md` describes the current system; this file remains the design plan of record.
+Where the implementation deliberately narrowed or changed a plan item, the current-state note is at that section.
 **Sources:** `docs/reference/01-blueprint-single-orchestrator.md`, `docs/reference/02-blueprint-multi-orchestrator.md`
 **Date:** 2026-12-02 · **Deadline:** 2026-12-07
 
@@ -657,6 +658,15 @@ exception that kills the run.
 
 Blueprint 02 §4. Scope for the MVP is deliberately narrow: **one demonstrated Level-0 tool**.
 
+> **Implemented design change.** The model does not author a Python function. It authors a typed
+> numeric expression in a fixed DSL (`input`, `const`, `add`, `sub`, `mul`, `div`).
+> `app/toolforge/` compiles that expression into a fixed template, scans the generated source with an
+> AST policy, and runs it in a separate `python -I -S` process with a clean environment, an empty
+> temporary working directory, a wall-clock timeout, and a JSON `{"value": number}` contract. The
+> real subgraph is `tool_proposal → tool_builder → tool_validator → tool_sandbox → tool_register →
+> tool_execute → tool_evidence`. This keeps validation decidable and avoids an open-ended Python
+> allowlist. Repository reads and command execution remain in-process policy-controlled tools.
+
 ### 9.1 Pipeline
 
 ```text
@@ -742,7 +752,16 @@ Do not route everything through MCP. The MCP layer is a boundary, not an archite
 
 ## 11. WarpTrace MCP server
 
-FastMCP, Streamable HTTP on `127.0.0.1:8001`, tools prefixed `wt.`:
+> **Implemented design change.** The shipped server is a real **stdio** MCP server
+> (`app/mcp/server.py`), not FastMCP over Streamable HTTP. The runtime launches it with
+> `python -m app.mcp.server --repo-root <repo>`, lists its tools through `mcp.client`, filters them
+> through an allowlist, and registers them for configured agents only. Every call consumes the
+> `mcp_calls` budget. The bundled server is read-only and exposes `read_repository_file`,
+> `list_repository_files`, and `repository_summary`. A configured server that cannot start is a hard
+> error. FastMCP/HTTP deployment remains a future transport option, not a requirement for the main
+> graph.
+
+Planned FastMCP surface, Streamable HTTP on `127.0.0.1:8001`, tools prefixed `wt.`:
 
 `inspect_existing_script`, `inspect_git_history`, `get_git_diff`, `run_training_benchmark`,
 `collect_gpu_telemetry`, `capture_profiler_trace`, `inspect_training_metrics`,

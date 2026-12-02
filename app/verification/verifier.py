@@ -337,6 +337,40 @@ def decide(gates: list[GateResult]) -> tuple[Verdict, bool]:
     return "PASS", False
 
 
+_CATEGORY_BY_GATE = {
+    "build": "BUILD_FAILURE",
+    "correctness": "CORRECTNESS_FAILURE",
+    "quality": "QUALITY_REGRESSION",
+    "performance": "PERFORMANCE_REGRESSION",
+}
+
+
+def classify_failure(
+    gates: list[GateResult], verdict: Verdict, blocked: bool
+) -> tuple[str | None, list[str]]:
+    """Map a failed gate to a repairable failure category.
+
+    The category is what the retry router acts on. It is derived from the gate that
+    actually failed, not from prose in the verification reason, so a retry can
+    target the right repair instruction.
+    """
+    failed = [gate.gate for gate in gates if gate.mandatory and not gate.passed]
+    if verdict == "PASS":
+        return None, failed
+    if verdict == "INCONCLUSIVE":
+        return "FIXTURE_BLOCKED" if blocked else "INCONCLUSIVE", failed
+    for gate in failed:
+        category = _CATEGORY_BY_GATE.get(gate)
+        if category:
+            return category, failed
+    return "UNKNOWN", failed
+
+
+def _evidence_refs(state: Mapping[str, Any]) -> list[dict[str, Any]]:
+    refs = state.get("evidence_refs")
+    return [item for item in refs if isinstance(item, dict)] if isinstance(refs, list) else []
+
+
 def run_verification(
     ctx: RunContext,
     worktree: Path,
@@ -353,6 +387,14 @@ def run_verification(
 
     gates = [build, correctness, quality, performance]
     verdict, blocked = decide(gates)
+    category, failed_gates = classify_failure(gates, verdict, blocked)
+    failure_evidence_ids = [
+        str(item.get("evidence_id"))
+        for item in _evidence_refs(state)
+        if str(item.get("key", "")).startswith("verify.")
+        and not bool(item.get("trusted", True))
+        and item.get("evidence_id")
+    ]
 
     reason = {
         "PASS": "all mandatory gates passed with live evidence",
@@ -369,6 +411,9 @@ def run_verification(
         gates=gates,
         reason=reason,
         blocked_by_fixture=blocked,
+        failure_category=category,
+        failed_gates=failed_gates,
+        failure_evidence_ids=failure_evidence_ids,
     )
 
 

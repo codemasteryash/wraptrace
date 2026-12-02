@@ -1,0 +1,9 @@
+{
+  "role": "code_specialist.response",
+  "model": "curated-fixture",
+  "turns": [
+    {
+      "content": "{\"responses\": [{\"critique_id\": \"C-gpu_specialist-2-2\", \"response\": \"ACCEPT\", \"justification\": \"The profiler and the diff corroborate the same configuration cause.\", \"observations\": [\"gpu.profile\", \"code.diff\"]}, {\"critique_id\": \"C-ml_specialist-2-2\", \"response\": \"ACCEPT\", \"justification\": \"The diff is the only configuration change in the regression commit.\", \"observations\": [\"code.diff\"]}], \"revised_hypotheses\": [{\"hypothesis_id\": \"H-CODE-1\", \"claim\": \"The regression is a configuration change: num_workers 4 -> 0 and batch_size 64 -> 512. The source file itself is unchanged.\", \"confidence\": 0.92, \"supporting_observations\": [\"code.diff\", \"code.config\", \"repro.benchmark\"], \"contradicting_observations\": [], \"proposed_experiments\": [\"Restore num_workers=4 and re-benchmark.\"]}], \"requested_evidence\": [], \"proposed_next_actions\": [\"Run the counterfactual\"]}"
+    }
+  ]
+}

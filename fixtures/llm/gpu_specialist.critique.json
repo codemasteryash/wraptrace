@@ -1,0 +1,9 @@
+{
+  "role": "gpu_specialist.critique",
+  "model": "curated-fixture",
+  "turns": [
+    {
+      "content": "{\"critique_of_others\": [{\"target_hypothesis_id\": \"H-ML-2\", \"stance\": \"DISPUTES\", \"reason\": \"The metrics show the learning rate was unchanged and loss is still decreasing.\", \"observations\": [\"code.config\", \"training.metrics\"]}, {\"target_hypothesis_id\": \"H-CODE-1\", \"stance\": \"SUPPORTS\", \"reason\": \"The config diff removes the prefetch workers that keep the GPU fed.\", \"observations\": [\"code.diff\", \"gpu.profile\"]}], \"requested_evidence\": [], \"proposed_next_actions\": []}"
+    }
+  ]
+}

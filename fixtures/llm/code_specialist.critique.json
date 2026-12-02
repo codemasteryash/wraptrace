@@ -1,0 +1,9 @@
+{
+  "role": "code_specialist.critique",
+  "model": "curated-fixture",
+  "turns": [
+    {
+      "content": "{\"critique_of_others\": [{\"target_hypothesis_id\": \"H-GPU-1\", \"stance\": \"SUPPORTS\", \"reason\": \"The profiler idle fraction and the removed workers describe the same stall.\", \"observations\": [\"gpu.profile\", \"code.diff\"]}, {\"target_hypothesis_id\": \"H-ML-2\", \"stance\": \"DISPUTES\", \"reason\": \"learning_rate is unchanged in the diff.\", \"observations\": [\"code.diff\"]}], \"requested_evidence\": [], \"proposed_next_actions\": []}"
+    }
+  ]
+}

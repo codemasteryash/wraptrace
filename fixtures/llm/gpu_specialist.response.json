@@ -1,0 +1,9 @@
+{
+  "role": "gpu_specialist.response",
+  "model": "curated-fixture",
+  "turns": [
+    {
+      "content": "{\"responses\": [{\"critique_id\": \"C-ml_specialist-2-1\", \"response\": \"PARTIAL\", \"justification\": \"The profiler and the counterfactual are needed to establish causality, so the claim is narrowed to a testable starvation hypothesis.\", \"observations\": [\"gpu.profile\", \"repro.benchmark\"]}, {\"critique_id\": \"C-code_specialist-2-1\", \"response\": \"ACCEPT\", \"justification\": \"The removed prefetch workers and the profiler idle fraction are the same mechanism.\", \"observations\": [\"code.diff\", \"gpu.profile\"]}], \"revised_hypotheses\": [{\"hypothesis_id\": \"H-GPU-1\", \"claim\": \"The GPU is starved by the input pipeline: num_workers=0 serialises batch preparation for 512-sample batches, leaving the GPU idle for most of each step.\", \"confidence\": 0.9, \"supporting_observations\": [\"gpu.telemetry\", \"gpu.profile\", \"repro.benchmark\", \"code.diff\"], \"contradicting_observations\": [], \"proposed_experiments\": [\"Run the same config with num_workers=4 and compare samples/sec.\"]}], \"requested_evidence\": [], \"proposed_next_actions\": [\"Run the counterfactual\"]}"
+    }
+  ]
+}

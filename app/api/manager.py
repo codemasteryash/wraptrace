@@ -87,6 +87,7 @@ class RunSession:
                 "approval_decision": self.approval_decision,
                 "final_report": self.final_report,
                 "budgets": self.context.budgets.snapshot(),
+                "metrics": self.context.metrics.snapshot(),
             }
 
 

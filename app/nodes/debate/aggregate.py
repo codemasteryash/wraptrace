@@ -90,6 +90,24 @@ def aggregate_opinions(state: WarpTraceState, runtime: Runtime[RunContext]) -> d
         updated.append(payload)
 
     dissent: list[dict[str, Any]] = []
+    resolved = {
+        str(response.get("critique_id"))
+        for response in state.get("critique_responses", [])
+        if response.get("response") == "ACCEPT"
+    }
+    for critique in state.get("critiques", []):
+        if critique.get("stance") == "DISPUTES" and str(critique.get("critique_id")) not in resolved:
+            dissent.append(
+                {
+                    "agent_id": critique.get("agent_id"),
+                    "target_hypothesis_id": critique.get("target_hypothesis_id"),
+                    "reason": critique.get("reason"),
+                    "evidence_ids": critique.get("evidence_ids", []),
+                    "evidence_weight": critique.get("evidence_weight", 0),
+                    "critique_id": critique.get("critique_id"),
+                }
+            )
+
     for opinion in latest_opinions(opinions):
         for critique in opinion.get("critique_of_others", []):
             if critique.get("stance") == "DISPUTES":

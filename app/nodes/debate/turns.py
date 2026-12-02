@@ -2,6 +2,16 @@
 
 These are *transport* schemas, not graph state. They exist so a malformed turn is
 rejected at the boundary instead of propagating a dict with missing keys.
+
+Round two is deliberately split into two model calls per agent:
+
+* ``CrossCritiqueTurn`` is the agent reviewing *other* agents' hypotheses;
+* ``SpecialistResponseTurn`` is the agent answering critiques of *its own*
+  hypotheses and revising them.
+
+The split is not cosmetic. It makes the two epistemic acts separately visible,
+separately testable and separately budgeted, and it prevents an agent from
+burying a rejected criticism inside a rewritten hypothesis.
 """
 
 from __future__ import annotations
@@ -33,8 +43,21 @@ class CritiqueDraft(BaseModel):
     observations: list[str] = Field(default_factory=list)
 
 
-class CritiqueTurn(BaseModel):
+class CrossCritiqueTurn(BaseModel):
     critique_of_others: list[CritiqueDraft] = Field(default_factory=list)
+    requested_evidence: list[str] = Field(default_factory=list)
+    proposed_next_actions: list[str] = Field(default_factory=list)
+
+
+class ResponseDraft(BaseModel):
+    critique_id: str
+    response: Literal["ACCEPT", "REJECT", "PARTIAL"]
+    justification: str
+    observations: list[str] = Field(default_factory=list)
+
+
+class SpecialistResponseTurn(BaseModel):
+    responses: list[ResponseDraft] = Field(default_factory=list)
     revised_hypotheses: list[HypothesisDraft] = Field(default_factory=list)
     requested_evidence: list[str] = Field(default_factory=list)
     proposed_next_actions: list[str] = Field(default_factory=list)
@@ -58,6 +81,7 @@ class ConsensusTurn(BaseModel):
     selected_experiment: str | None = None
     experiment_overrides: dict[str, object] = Field(default_factory=dict)
     rationale: str = ""
+    requested_tool: dict[str, object] | None = None
 
 
 class PatchTurn(BaseModel):
@@ -70,7 +94,9 @@ __all__ = [
     "HypothesisDraft",
     "SpecialistTurn",
     "CritiqueDraft",
-    "CritiqueTurn",
+    "CrossCritiqueTurn",
+    "ResponseDraft",
+    "SpecialistResponseTurn",
     "ConsensusTurn",
     "PatchTurn",
 ]

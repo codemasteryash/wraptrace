@@ -398,7 +398,7 @@ def write_llm_fixtures() -> None:
         "proposed_next_actions": ["Inspect the config diff"],
     }
 
-    gpu_round2 = {
+    gpu_critique = {
         "critique_of_others": [
             {
                 "target_hypothesis_id": "H-ML-2",
@@ -410,6 +410,63 @@ def write_llm_fixtures() -> None:
                 "target_hypothesis_id": "H-CODE-1",
                 "stance": "SUPPORTS",
                 "reason": "The config diff removes the prefetch workers that keep the GPU fed.",
+                "observations": ["code.diff", "gpu.profile"],
+            },
+        ],
+        "requested_evidence": [],
+        "proposed_next_actions": [],
+    }
+
+    ml_critique = {
+        "critique_of_others": [
+            {
+                "target_hypothesis_id": "H-GPU-1",
+                "stance": "UNDECIDED",
+                "reason": "Low utilisation is consistent with starvation but does not prove causality on its own.",
+                "observations": ["gpu.profile", "repro.benchmark"],
+            },
+            {
+                "target_hypothesis_id": "H-CODE-1",
+                "stance": "SUPPORTS",
+                "reason": "The diff is the only configuration change and it removes prefetch workers.",
+                "observations": ["code.diff"],
+            },
+        ],
+        "requested_evidence": ["A counterfactual with num_workers restored."],
+        "proposed_next_actions": [],
+    }
+
+    code_critique = {
+        "critique_of_others": [
+            {
+                "target_hypothesis_id": "H-GPU-1",
+                "stance": "SUPPORTS",
+                "reason": "The profiler idle fraction and the removed workers describe the same stall.",
+                "observations": ["gpu.profile", "code.diff"],
+            },
+            {
+                "target_hypothesis_id": "H-ML-2",
+                "stance": "DISPUTES",
+                "reason": "learning_rate is unchanged in the diff.",
+                "observations": ["code.diff"],
+            },
+        ],
+        "requested_evidence": [],
+        "proposed_next_actions": [],
+    }
+
+    gpu_response = {
+        "responses": [
+            {
+                "critique_id": "C-ml_specialist-2-1",
+                "response": "PARTIAL",
+                "justification": "The profiler and the counterfactual are needed to establish causality, so the claim is narrowed to a testable starvation hypothesis.",
+                "observations": ["gpu.profile", "repro.benchmark"],
+            },
+            {
+                "critique_id": "C-code_specialist-2-1",
+                "response": "ACCEPT",
+                "justification": "The removed prefetch workers and the profiler idle fraction are the same mechanism.",
                 "observations": ["code.diff", "gpu.profile"],
             },
         ],
@@ -436,19 +493,19 @@ def write_llm_fixtures() -> None:
         "proposed_next_actions": ["Run the counterfactual"],
     }
 
-    ml_round2 = {
-        "critique_of_others": [
+    ml_response = {
+        "responses": [
             {
-                "target_hypothesis_id": "H-GPU-1",
-                "stance": "UNDECIDED",
-                "reason": "Low utilisation is consistent with starvation but does not prove causality on its own.",
-                "observations": ["gpu.profile", "repro.benchmark"],
+                "critique_id": "C-gpu_specialist-2-1",
+                "response": "REJECT",
+                "justification": "training.metrics shows learning_rate is unchanged and the loss curve is still decreasing.",
+                "observations": ["training.metrics", "code.config"],
             },
             {
-                "target_hypothesis_id": "H-CODE-1",
-                "stance": "SUPPORTS",
-                "reason": "The diff is the only configuration change and it removes prefetch workers.",
-                "observations": ["code.diff"],
+                "critique_id": "C-code_specialist-2-2",
+                "response": "REJECT",
+                "justification": "The diff changes loader configuration, not the optimiser learning rate.",
+                "observations": ["code.diff", "code.config"],
             },
         ],
         "revised_hypotheses": [
@@ -464,7 +521,7 @@ def write_llm_fixtures() -> None:
                     "training.nan_scan",
                     "training.validation",
                 ],
-                "contradicting_observations": [],
+                "contradicting_observations": ["code.config"],
                 "proposed_experiments": [],
             }
         ],
@@ -472,18 +529,18 @@ def write_llm_fixtures() -> None:
         "proposed_next_actions": [],
     }
 
-    code_round2 = {
-        "critique_of_others": [
+    code_response = {
+        "responses": [
             {
-                "target_hypothesis_id": "H-GPU-1",
-                "stance": "SUPPORTS",
-                "reason": "The profiler idle fraction and the removed workers describe the same stall.",
+                "critique_id": "C-gpu_specialist-2-2",
+                "response": "ACCEPT",
+                "justification": "The profiler and the diff corroborate the same configuration cause.",
                 "observations": ["gpu.profile", "code.diff"],
             },
             {
-                "target_hypothesis_id": "H-ML-2",
-                "stance": "DISPUTES",
-                "reason": "learning_rate is unchanged in the diff.",
+                "critique_id": "C-ml_specialist-2-2",
+                "response": "ACCEPT",
+                "justification": "The diff is the only configuration change in the regression commit.",
                 "observations": ["code.diff"],
             },
         ],
@@ -649,17 +706,33 @@ def write_llm_fixtures() -> None:
         },
     )
     write_json(
-        llm / "gpu_specialist.round2.json",
-        {"role": "gpu_specialist.round2", "model": "curated-fixture", "turns": [_turn(gpu_round2)]},
+        llm / "gpu_specialist.critique.json",
+        {"role": "gpu_specialist.critique", "model": "curated-fixture", "turns": [_turn(gpu_critique)]},
     )
     write_json(
-        llm / "ml_specialist.round2.json",
-        {"role": "ml_specialist.round2", "model": "curated-fixture", "turns": [_turn(ml_round2)]},
+        llm / "ml_specialist.critique.json",
+        {"role": "ml_specialist.critique", "model": "curated-fixture", "turns": [_turn(ml_critique)]},
     )
     write_json(
-        llm / "code_specialist.round2.json",
-        {"role": "code_specialist.round2", "model": "curated-fixture", "turns": [_turn(code_round2)]},
+        llm / "code_specialist.critique.json",
+        {"role": "code_specialist.critique", "model": "curated-fixture", "turns": [_turn(code_critique)]},
     )
+    write_json(
+        llm / "gpu_specialist.response.json",
+        {"role": "gpu_specialist.response", "model": "curated-fixture", "turns": [_turn(gpu_response)]},
+    )
+    write_json(
+        llm / "ml_specialist.response.json",
+        {"role": "ml_specialist.response", "model": "curated-fixture", "turns": [_turn(ml_response)]},
+    )
+    write_json(
+        llm / "code_specialist.response.json",
+        {"role": "code_specialist.response", "model": "curated-fixture", "turns": [_turn(code_response)]},
+    )
+    for stale in ("gpu_specialist.round2.json", "ml_specialist.round2.json", "code_specialist.round2.json"):
+        path = llm / stale
+        if path.exists():
+            path.unlink()
     write_json(
         llm / "consensus.json",
         {

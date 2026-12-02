@@ -80,11 +80,28 @@ class Critique(_Base):
     evidence_ids: list[str] = Field(default_factory=list)
 
 
+class CritiqueResponse(_Base):
+    """An agent's explicit answer to a critique of its own hypothesis.
+
+    A response may accept, reject or partially accept the critique. The
+    justification is checked against the ledger like every other claim; a
+    response that cites nothing is preserved as an assertion, not upgraded.
+    """
+
+    critique_response_id: str
+    critique_id: str
+    target_hypothesis_id: str
+    response: Literal["ACCEPT", "REJECT", "PARTIAL"]
+    justification: str
+    evidence_ids: list[str] = Field(default_factory=list)
+
+
 class AgentOpinion(_Base):
     agent_id: str
     round_number: int
     hypotheses: list[Hypothesis] = Field(default_factory=list)
     critique_of_others: list[Critique] = Field(default_factory=list)
+    critique_responses: list[CritiqueResponse] = Field(default_factory=list)
     requested_evidence: list[str] = Field(default_factory=list)
     proposed_next_actions: list[str] = Field(default_factory=list)
 
@@ -98,9 +115,16 @@ class ToolProposal(_Base):
     output_schema: dict[str, Any]
     risk_level: Literal["low", "medium", "high"] = "low"
     execution_type: Literal["pure", "read_only"] = "pure"
-    status: Literal["PROPOSED", "BUILT", "REJECTED", "REGISTERED", "EXPIRED"] = "PROPOSED"
+    status: Literal["PROPOSED", "BUILT", "VALIDATED", "SANDBOXED", "REGISTERED", "REJECTED", "EXPIRED"] = (
+        "PROPOSED"
+    )
     attempts: int = 0
     rejection_reason: str | None = None
+    # Toolforge only synthesises pure numeric expressions. Arbitrary Python is
+    # never executed: the expression tree is compiled from a fixed grammar and
+    # then run in an isolated subprocess.
+    expression: dict[str, Any] = Field(default_factory=dict)
+    input_bindings: dict[str, str] = Field(default_factory=dict)
 
 
 class ConsensusPlan(_Base):
@@ -148,9 +172,12 @@ class VerificationResult(_Base):
     gates: list[GateResult] = Field(default_factory=list)
     reason: str = ""
     blocked_by_fixture: bool = False
+    failure_category: str | None = None
+    failed_gates: list[str] = Field(default_factory=list)
+    failure_evidence_ids: list[str] = Field(default_factory=list)
 
     @property
-    def failed_gates(self) -> list[str]:
+    def failed_gate_names(self) -> list[str]:
         return [g.gate for g in self.gates if g.mandatory and not g.passed]
 
 

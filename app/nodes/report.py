@@ -61,6 +61,12 @@ def final_report(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[st
             }
         )
 
+    metrics = {
+        "metrics": ctx.metrics.snapshot(),
+        "budgets": ctx.budgets.snapshot(),
+    }
+    metrics_artifact = ctx.artifacts.write_json(ctx.run_id, "metrics.json", metrics)
+
     report = {
         "run_id": ctx.run_id,
         "run_mode": ctx.modes.run_mode,
@@ -101,6 +107,8 @@ def final_report(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[st
         },
         "verification": verification,
         "recommendations": state.get("recommendations", []),
+        "metrics": metrics,
+        "metrics_artifact": metrics_artifact,
         "claims": claims,
         "evidence": [
             {

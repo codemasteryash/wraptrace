@@ -26,10 +26,24 @@ def merge_by_id(
 ) -> list[dict[str, Any]]:
     merged: dict[str, dict[str, Any]] = {}
     for item in left or []:
-        key = item.get("evidence_id") or item.get("proposal_id") or item.get("hypothesis_id") or str(id(item))
+        key = (
+            item.get("evidence_id")
+            or item.get("proposal_id")
+            or item.get("hypothesis_id")
+            or item.get("critique_id")
+            or item.get("critique_response_id")
+            or str(id(item))
+        )
         merged[key] = item
     for item in right or []:
-        key = item.get("evidence_id") or item.get("proposal_id") or item.get("hypothesis_id") or str(id(item))
+        key = (
+            item.get("evidence_id")
+            or item.get("proposal_id")
+            or item.get("hypothesis_id")
+            or item.get("critique_id")
+            or item.get("critique_response_id")
+            or str(id(item))
+        )
         merged[key] = item
     return list(merged.values())
 
@@ -90,6 +104,8 @@ class WarpTraceState(TypedDict, total=False):
     # --- N11 debate ------------------------------------------------------
     active_role: str | None
     opinions: Annotated[list[dict[str, Any]], merge_opinions]
+    critiques: Annotated[list[dict[str, Any]], merge_by_id]
+    critique_responses: Annotated[list[dict[str, Any]], merge_by_id]
     debate_round: int
     debate_exit_reason: str | None
     tool_proposals: Annotated[list[dict[str, Any]], merge_by_id]
@@ -98,6 +114,10 @@ class WarpTraceState(TypedDict, total=False):
     dissent: list[dict[str, Any]]
     investigation_experiments: list[dict[str, Any]]
     forged_tools: list[str]
+
+    # --- Toolforge (N11a) -------------------------------------------------
+    toolforge: dict[str, Any]
+    toolforge_result: dict[str, Any]
 
     # --- N12–N18 ---------------------------------------------------------
     recommendations: list[dict[str, Any]]
@@ -110,6 +130,7 @@ class WarpTraceState(TypedDict, total=False):
     applied_patch_ref: str | None
     verification_result: dict[str, Any] | None
     retry_decision: str | None
+    retry_context: dict[str, Any] | None
     repair_attempt: int
     final_report: dict[str, Any] | None
 

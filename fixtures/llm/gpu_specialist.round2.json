@@ -1,9 +1,0 @@
-{
-  "role": "gpu_specialist.round2",
-  "model": "curated-fixture",
-  "turns": [
-    {
-      "content": "{\"critique_of_others\": [{\"target_hypothesis_id\": \"H-ML-2\", \"stance\": \"DISPUTES\", \"reason\": \"The metrics show the learning rate was unchanged and loss is still decreasing.\", \"observations\": [\"code.config\", \"training.metrics\"]}, {\"target_hypothesis_id\": \"H-CODE-1\", \"stance\": \"SUPPORTS\", \"reason\": \"The config diff removes the prefetch workers that keep the GPU fed.\", \"observations\": [\"code.diff\", \"gpu.profile\"]}], \"revised_hypotheses\": [{\"hypothesis_id\": \"H-GPU-1\", \"claim\": \"The GPU is starved by the input pipeline: num_workers=0 serialises batch preparation for 512-sample batches, leaving the GPU idle for most of each step.\", \"confidence\": 0.9, \"supporting_observations\": [\"gpu.telemetry\", \"gpu.profile\", \"repro.benchmark\", \"code.diff\"], \"contradicting_observations\": [], \"proposed_experiments\": [\"Run the same config with num_workers=4 and compare samples/sec.\"]}], \"requested_evidence\": [], \"proposed_next_actions\": [\"Run the counterfactual\"]}"
-    }
-  ]
-}

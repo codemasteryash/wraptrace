@@ -163,6 +163,10 @@ def specialist_user(
 
 CRITIQUE_SYSTEM = """You are the {label}, reviewing the team's hypotheses after round one.
 
+You are not revising your own hypotheses in this turn. Another turn will do that
+after every critique is on the record. This separation is deliberate: critique
+first, respond second.
+
 Rules:
 - Judge each claim against the observation catalogue, not against the confidence
   with which it was stated.
@@ -182,6 +186,65 @@ Return one JSON object:
       "observations": ["observation.name"]
     }}
   ],
+  "requested_evidence": ["..."],
+  "proposed_next_actions": ["..."]
+}}
+"""
+
+
+def critique_system(role: str) -> str:
+    return CRITIQUE_SYSTEM.format(label=ROLE_LABELS.get(role, role))
+
+
+def critique_user(
+    *,
+    role: str,
+    state: Mapping[str, Any],
+    observations: list[dict[str, Any]],
+    other_opinions: list[dict[str, Any]],
+    round_number: int,
+) -> str:
+    return "\n".join(
+        [
+            f"CRITIQUE TURN — ROUND {round_number}",
+            "",
+            "INCIDENT",
+            _incident_block(state),
+            "",
+            "OBSERVATION CATALOGUE",
+            _catalogue(observations),
+            "",
+            "OTHER SPECIALISTS' HYPOTHESES",
+            json.dumps(other_opinions, indent=2, default=str),
+            "",
+            "Critique their hypotheses. Do not rewrite your own here.",
+        ]
+    )
+
+
+RESPONSE_SYSTEM = """You are the {label}. Other specialists have now critiqued the team's
+hypotheses, including yours.
+
+Rules:
+- Answer every critique aimed at one of your hypotheses. Silence is not a response.
+- ACCEPT means you are withdrawing or correcting the claim. REJECT means you keep
+  it and give an evidential reason. PARTIAL means you keep part of it.
+- You may revise your hypotheses only where the critique or the evidence requires
+  it. Do not converge for the sake of agreement.
+- Cite observations by exact catalogue name. An uncited assertion has zero weight.
+- Do not propose patches.
+
+Return one JSON object:
+
+{{
+  "responses": [
+    {{
+      "critique_id": "C-...",
+      "response": "ACCEPT" | "REJECT" | "PARTIAL",
+      "justification": "one sentence tied to an observation",
+      "observations": ["observation.name"]
+    }}
+  ],
   "revised_hypotheses": [
     {{
       "hypothesis_id": "H-...",
@@ -198,8 +261,38 @@ Return one JSON object:
 """
 
 
-def critique_system(role: str) -> str:
-    return CRITIQUE_SYSTEM.format(label=ROLE_LABELS.get(role, role))
+def response_system(role: str) -> str:
+    return RESPONSE_SYSTEM.format(label=ROLE_LABELS.get(role, role))
+
+
+def response_user(
+    *,
+    role: str,
+    state: Mapping[str, Any],
+    observations: list[dict[str, Any]],
+    own_opinion: dict[str, Any] | None,
+    critiques: list[dict[str, Any]],
+    round_number: int,
+) -> str:
+    return "\n".join(
+        [
+            f"RESPONSE TURN — ROUND {round_number}",
+            "",
+            "INCIDENT",
+            _incident_block(state),
+            "",
+            "OBSERVATION CATALOGUE",
+            _catalogue(observations),
+            "",
+            "YOUR PREVIOUS OPINION",
+            json.dumps(own_opinion or {}, indent=2, default=str),
+            "",
+            "CRITIQUES AIMED AT YOUR HYPOTHESES",
+            json.dumps(critiques, indent=2, default=str),
+            "",
+            "Answer each critique by its critique_id, then revise your hypotheses.",
+        ]
+    )
 
 
 CONSENSUS_SYSTEM = """You are the consensus orchestrator. You do not gather evidence and you
@@ -228,9 +321,50 @@ Return one JSON object:
   "dissent": ["verbatim disagreement"],
   "missing_evidence": ["..."],
   "next_action": "EXPERIMENT" | "FORGE_TOOL" | "RECOMMEND" | "PROPOSE_PATCH" | "HUMAN_REVIEW" | "STOP",
-  "selected_experiment": "tool name or null",
-  "rationale": "why this conclusion follows from the weights"
+  "selected_experiment": "benchmark_config_override" | null,
+  "experiment_overrides": {"num_workers": 4},
+  "rationale": "why this conclusion follows from the weights",
+  "requested_tool": null
 }
+
+FORGE_TOOL is for a missing *calculation*, never for missing data. When you choose it,
+replace "requested_tool" with exactly this shape:
+
+{
+  "proposal_id": "TP-1",
+  "requested_by": "gpu_specialist" | "ml_specialist" | "code_specialist",
+  "name": "lower_snake_case_name",
+  "purpose": "one sentence naming the number it computes",
+  "input_schema": {
+    "type": "object",
+    "properties": {"a": {"type": "number"}, "b": {"type": "number"}},
+    "required": ["a", "b"],
+    "additionalProperties": false
+  },
+  "output_schema": {
+    "type": "object",
+    "properties": {"value": {"type": "number"}},
+    "required": ["value"],
+    "additionalProperties": false
+  },
+  "risk_level": "low",
+  "execution_type": "pure",
+  "expression": {
+    "op": "div",
+    "left": {"op": "input", "name": "a"},
+    "right": {"op": "input", "name": "b"}
+  },
+  "input_bindings": {
+    "a": "reproduction_result.comparison.current_samples_per_second",
+    "b": "reproduction_result.comparison.baseline_samples_per_second"
+  }
+}
+
+The expression grammar is only: input, const, add, sub, mul, div. Every declared
+input must appear in the expression and every input must have one binding. Bindings
+are dotted selectors inside one of: reproduction_result, incident_metadata,
+specialist_decision, verification_result. The built tool is tested in a separate
+process and registered for the requesting agent only.
 """
 
 
@@ -242,6 +376,8 @@ def consensus_user(
     support_table: list[dict[str, Any]],
     round_number: int,
     remaining_experiments: int | None,
+    critiques: list[dict[str, Any]] | None = None,
+    critique_responses: list[dict[str, Any]] | None = None,
 ) -> str:
     return "\n".join(
         [
@@ -255,6 +391,12 @@ def consensus_user(
             "",
             "COMPUTED SUPPORT (authoritative — do not recompute or contradict)",
             json.dumps(support_table, indent=2, default=str),
+            "",
+            "CROSS-AGENT CRITIQUES",
+            json.dumps(critiques or [], indent=2, default=str),
+            "",
+            "SPECIALIST RESPONSES TO CRITIQUES",
+            json.dumps(critique_responses or [], indent=2, default=str),
             "",
             "SPECIALIST OPINIONS",
             json.dumps(opinions, indent=2, default=str),
@@ -287,21 +429,29 @@ Return one JSON object:
 def patch_user(
     *, state: Mapping[str, Any], consensus: dict[str, Any], observations: list[dict[str, Any]]
 ) -> str:
-    return "\n".join(
-        [
-            "INCIDENT",
-            _incident_block(state),
+    sections = [
+        "INCIDENT",
+        _incident_block(state),
+        "",
+        "CONSENSUS",
+        json.dumps(consensus, indent=2, default=str),
+        "",
+        "OBSERVATION CATALOGUE",
+        _catalogue(observations),
+        "",
+        "CURRENT FILE CONTENT (repository-relative)",
+        json.dumps(state.get("code_context", {}).get("files", {}), indent=2, default=str),
+    ]
+    retry = state.get("retry_context")
+    if retry:
+        sections += [
             "",
-            "CONSENSUS",
-            json.dumps(consensus, indent=2, default=str),
+            "PREVIOUS VERIFICATION FAILURE — THIS IS A REPAIR ATTEMPT",
+            json.dumps(retry, indent=2, default=str),
             "",
-            "OBSERVATION CATALOGUE",
-            _catalogue(observations),
-            "",
-            "CURRENT FILE CONTENT (repository-relative)",
-            json.dumps(state.get("code_context", {}).get("files", {}), indent=2, default=str),
+            "Correct the failed gate. Do not repeat the previous patch unchanged.",
         ]
-    )
+    return "\n".join(sections)
 
 
 REPORT_SYSTEM = """You are writing the final incident report for an engineering audience.

@@ -19,6 +19,35 @@ _WEIGHT = {
     "performance": "measurement",
 }
 
+# A category is repairable only when another patch can plausibly change the gate
+# that failed. An INCONCLUSIVE verdict is not repairable: the patch is not known
+# to be wrong, and retrying would only burn the budget.
+_REPAIRABLE = {
+    "BUILD_FAILURE",
+    "CORRECTNESS_FAILURE",
+    "QUALITY_REGRESSION",
+    "PERFORMANCE_REGRESSION",
+}
+
+_REPAIR_INSTRUCTIONS = {
+    "BUILD_FAILURE": (
+        "The patched tree did not run. Read the build gate's stderr and correct only "
+        "the lines that broke execution."
+    ),
+    "CORRECTNESS_FAILURE": (
+        "The patched script produced different outputs. Preserve the published "
+        "semantics while keeping the throughput change."
+    ),
+    "QUALITY_REGRESSION": (
+        "Validation accuracy regressed beyond tolerance. Narrow the patch so it does "
+        "not change training or model behaviour."
+    ),
+    "PERFORMANCE_REGRESSION": (
+        "Throughput is still below baseline. Target the input pipeline or the "
+        "configuration that the evidence identifies, not unrelated code."
+    ),
+}
+
 
 def verify(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any]:
     ctx = runtime.context
@@ -74,6 +103,16 @@ def retry_router(state: WarpTraceState, runtime: Runtime[RunContext]) -> str:
     result = state.get("verification_result") or {}
     if result.get("status") != "REJECT":
         return "final_report"
+
+    category = str(result.get("failure_category") or "UNKNOWN")
+    if category not in _REPAIRABLE:
+        runtime.context.emit(
+            "retry_router",
+            f"no retry for failure category {category}",
+            category=category,
+        )
+        return "final_report"
+
     attempt = int(state.get("repair_attempt") or 0)
     if attempt < runtime.context.settings.max_repair_attempts:
         return "retry_prepare"
@@ -82,10 +121,32 @@ def retry_router(state: WarpTraceState, runtime: Runtime[RunContext]) -> str:
 
 def retry_prepare(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any]:
     attempt = int(state.get("repair_attempt") or 0) + 1
-    runtime.context.emit("retry_prepare", f"repair attempt {attempt}")
+    result = state.get("verification_result") or {}
+    category = str(result.get("failure_category") or "UNKNOWN")
+    failed_gates = [
+        gate for gate in result.get("gates", []) if gate.get("mandatory", True) and not gate.get("passed")
+    ]
+    retry_context = {
+        "attempt": attempt,
+        "failure_category": category,
+        "failed_gates": failed_gates,
+        "failure_evidence_ids": list(result.get("failure_evidence_ids") or []),
+        "previous_patch": state.get("candidate_patch"),
+        "instruction": _REPAIR_INSTRUCTIONS.get(
+            category, "Repair the failure without changing unrelated behaviour."
+        ),
+    }
+    runtime.context.emit(
+        "retry_prepare",
+        f"repair attempt {attempt} targeting {category}",
+        category=category,
+        failed_gates=[gate.get("gate") for gate in failed_gates],
+        attempt=attempt,
+    )
     return {
         "repair_attempt": attempt,
         "retry_decision": "RETRY",
+        "retry_context": retry_context,
         "current_node": "retry_prepare",
     }
 

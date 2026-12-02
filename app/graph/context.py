@@ -21,6 +21,7 @@ from app.evidence.artifacts import FileArtifactStore
 from app.evidence.ledger import EvidenceLedger
 from app.models.errors import BudgetExhausted
 from app.models.ports import LLMFactory, SIEPort
+from app.observability import EventLog, RunMetrics, utcnow
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from app.tools.policy import PathPolicy
@@ -80,7 +81,21 @@ class RunContext:
 
     repo_root: Path
     emitted_events: list[dict[str, Any]] = field(default_factory=list)
+    event_log: EventLog | None = None
+    metrics: RunMetrics = field(default_factory=RunMetrics)
+    manifest: dict[str, Any] = field(default_factory=dict)
+    manifest_path: str | None = None
+    mcp: Any = None
 
     def emit(self, node: str, message: str, **payload: Any) -> None:
-        """Record a human-readable progress event for the SSE stream."""
-        self.emitted_events.append({"node": node, "message": message, **payload})
+        """Record a human-readable progress event for the SSE stream and JSONL log."""
+        event = {"ts": utcnow(), "run_id": self.run_id, "node": node, "message": message, **payload}
+        self.emitted_events.append(event)
+        if self.event_log is not None:
+            self.event_log.append(event)
+
+    def metric(self, name: str, value: int = 1, **labels: Any) -> None:
+        self.metrics.increment(name, value, **labels)
+
+    def observe(self, name: str, value: float, **labels: Any) -> None:
+        self.metrics.observe(name, value, **labels)

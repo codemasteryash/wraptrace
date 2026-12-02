@@ -11,20 +11,23 @@ budgets. Both live in ``RunContext``, outside the checkpoint.
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from app.config.providers import ConfigError, LayerMode, ProviderModes, resolve_modes
-from app.config.settings import Settings
+from app.config.settings import PROJECT_ROOT, Settings
 from app.evidence.artifacts import FileArtifactStore
 from app.evidence.ledger import EvidenceLedger
 from app.graph.builder import build_graph
 from app.graph.context import BudgetTracker, RunContext
+from app.mcp.access import MCPToolAccess
 from app.models.llm_fixture import FixtureLLMFactory
 from app.models.llm_live import LiveLLMFactory
 from app.models.sie_fixture import FixtureSIE
 from app.models.sie_live import LiveSIE
+from app.observability import EventLog, build_manifest
 from app.tools.policy import PathPolicy
 from app.tools.registry import ToolDeps, build_tool_registry
 
@@ -104,6 +107,7 @@ def build_context(
     *,
     modes: ProviderModes | None = None,
     existing_evidence: list[dict[str, Any]] | None = None,
+    graph_nodes: list[str] | None = None,
 ) -> RunContext:
     settings.ensure_dirs()
     resolved = modes or resolve_modes(settings)
@@ -126,7 +130,17 @@ def build_context(
     )
     tools = build_tool_registry(deps)
 
-    return RunContext(
+    manifest = build_manifest(
+        run_id=request.run_id,
+        settings=settings,
+        modes=resolved,
+        request=request,
+        graph_nodes=graph_nodes,
+    )
+    manifest_path = artifacts.write_json(request.run_id, "manifest.json", manifest)
+    event_log = EventLog(Path(artifacts.path_for(f"{request.run_id}/events.jsonl")))
+
+    context = RunContext(
         run_id=request.run_id,
         settings=settings,
         modes=resolved,
@@ -142,10 +156,60 @@ def build_context(
                 "debate_rounds": settings.max_debate_rounds,
                 "forged_tools": settings.max_forged_tools,
                 "experiments": settings.max_experiments,
+                "mcp_calls": settings.max_mcp_calls,
+                "generated_tool_calls": settings.max_generated_tool_calls,
             }
         ),
         repo_root=request.repo_root,
+        event_log=event_log,
+        manifest=manifest,
+        manifest_path=manifest_path,
     )
+
+    if settings.warptrace_mcp_server:
+        module = settings.warptrace_mcp_server.strip()
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_.]*$", module):
+            raise ConfigError(f"warptrace_mcp_server is not a Python module name: {module!r}")
+        agents = tuple(item.strip() for item in settings.warptrace_mcp_agents.split(",") if item.strip())
+        if not agents:
+            raise ConfigError("warptrace_mcp_agents must name at least one agent")
+        allowlist = frozenset(
+            item.strip() for item in settings.warptrace_mcp_tools.split(",") if item.strip()
+        )
+        if not allowlist:
+            raise ConfigError("warptrace_mcp_tools must name at least one tool")
+
+        mcp = MCPToolAccess(
+            command=[sys.executable, "-m", module, "--repo-root", str(request.repo_root)],
+            cwd=PROJECT_ROOT,
+            agents=agents,
+            allowlist=allowlist,
+            timeout_s=settings.warptrace_mcp_timeout_s,
+            budgets=context.budgets,
+            emit=context.emit,
+            metric=context.metric,
+            observe=context.observe,
+        )
+
+        def _mcp_tool(name: str):
+            def call(**kwargs: Any) -> dict[str, Any]:
+                return mcp.call(name, kwargs)
+
+            return call
+
+        for tool in mcp.list_tools():
+            context.tools.add(
+                name=tool.name,
+                description=tool.description or f"MCP tool {tool.name}",
+                fn=_mcp_tool(tool.name),
+                permission_level=1,
+                agents=agents,
+                origin="mcp",
+                args_schema=mcp.args_schema(tool.name),
+            )
+        context.mcp = mcp
+
+    return context
 
 
 def run_config(run_id: str, *, recursion_limit: int = 100) -> dict[str, Any]:
@@ -163,13 +227,17 @@ def build_runtime(
     modes: ProviderModes | None = None,
     existing_evidence: list[dict[str, Any]] | None = None,
 ):
+    graph = build_graph(checkpointer=checkpointer)
+    node_names = sorted(
+        node for node in graph.get_graph(xray=True).nodes if node not in {"__start__", "__end__"}
+    )
     context = build_context(
         settings,
         request,
         modes=modes,
         existing_evidence=existing_evidence,
+        graph_nodes=node_names,
     )
-    graph = build_graph(checkpointer=checkpointer)
     return graph, context
 
 

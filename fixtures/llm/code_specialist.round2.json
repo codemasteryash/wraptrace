@@ -1,9 +1,0 @@
-{
-  "role": "code_specialist.round2",
-  "model": "curated-fixture",
-  "turns": [
-    {
-      "content": "{\"critique_of_others\": [{\"target_hypothesis_id\": \"H-GPU-1\", \"stance\": \"SUPPORTS\", \"reason\": \"The profiler idle fraction and the removed workers describe the same stall.\", \"observations\": [\"gpu.profile\", \"code.diff\"]}, {\"target_hypothesis_id\": \"H-ML-2\", \"stance\": \"DISPUTES\", \"reason\": \"learning_rate is unchanged in the diff.\", \"observations\": [\"code.diff\"]}], \"revised_hypotheses\": [{\"hypothesis_id\": \"H-CODE-1\", \"claim\": \"The regression is a configuration change: num_workers 4 -> 0 and batch_size 64 -> 512. The source file itself is unchanged.\", \"confidence\": 0.92, \"supporting_observations\": [\"code.diff\", \"code.config\", \"repro.benchmark\"], \"contradicting_observations\": [], \"proposed_experiments\": [\"Restore num_workers=4 and re-benchmark.\"]}], \"requested_evidence\": [], \"proposed_next_actions\": [\"Run the counterfactual\"]}"
-    }
-  ]
-}

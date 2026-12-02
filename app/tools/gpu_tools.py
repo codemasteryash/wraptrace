@@ -295,6 +295,8 @@ def register_gpu_tools(registry: ToolRegistry, deps: ToolDeps) -> None:
             "elapsed_s": elapsed,
             "metrics": metrics,
             "artifact_path": out_ref,
+            "config_path": override_ref,
+            "command": argv,
             "stdout_tail": completed.stdout[-1000:],
             "stderr_tail": completed.stderr[-1000:],
             "source": "subprocess",
