@@ -21,6 +21,7 @@ from app.nodes.diagnostics import gpu_diagnostics, source_inspection, training_d
 from app.nodes.extract import extract_incident
 from app.nodes.history import retrieve_history
 from app.nodes.intake import intake
+from app.nodes.logs import analyze_logs
 from app.nodes.patch import patch_proposal
 from app.nodes.preprocess import preprocess_logs
 from app.nodes.recommend import human_review, recommend
@@ -35,6 +36,7 @@ DIAGNOSTIC_NODES = [
     "gpu_diagnostics",
     "training_diagnostics",
     "source_inspection",
+    "analyze_logs",
 ]
 
 
@@ -68,6 +70,7 @@ def build_graph(checkpointer: Any = None):
     graph.add_node("gpu_diagnostics", gpu_diagnostics)
     graph.add_node("training_diagnostics", training_diagnostics)
     graph.add_node("source_inspection", source_inspection)
+    graph.add_node("analyze_logs", analyze_logs)
     graph.add_node("investigation_debate", build_debate_graph())
     graph.add_node("recommend", recommend)
     graph.add_node("human_review", human_review)

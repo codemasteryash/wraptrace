@@ -37,6 +37,10 @@ _CORE_EVIDENCE_KEYS = {
     "verify.correctness",
     "verify.quality",
     "verify.performance",
+    "log.files",
+    "log.bursts",
+    "log.groups",
+    "log.history",
 }
 
 # Nodes the demo incident must actually execute, not merely contain in the
@@ -52,6 +56,7 @@ _EXPECTED_NODES = {
     "gpu_diagnostics",
     "training_diagnostics",
     "source_inspection",
+    "analyze_logs",
     "debate_entry",
     "gpu_specialist",
     "ml_specialist",
@@ -121,6 +126,10 @@ def test_fixture_and_live_tools_share_the_same_pipeline(settings_factory, tmp_pa
         assert all(gate["passed"] for gate in report["verification"]["gates"])
         assert len(report["hypotheses"]) == 9
         assert len(report["experiments"]) == 1
+        assert report["log_intelligence"]["provided"] is True
+        assert report["log_intelligence"]["group_statistics"]["group_count"] > 0
+        assert report["log_intelligence"]["artifact"].endswith("log_analysis.json")
+        assert report["historical_intelligence"]["matches"]
 
     assert fixture_report["experiments"][0]["metrics"]["samples_per_second"] == pytest.approx(
         live_report["experiments"][0]["metrics"]["samples_per_second"]

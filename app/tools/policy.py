@@ -14,7 +14,30 @@ from pathlib import Path
 from app.models.errors import PolicyViolation
 
 ALLOWED_EXTENSIONS = frozenset(
-    {".py", ".yaml", ".yml", ".json", ".toml", ".cfg", ".ini", ".txt", ".md", ".sh", ".jsonl", ".csv"}
+    {
+        ".py",
+        ".yaml",
+        ".yml",
+        ".json",
+        ".toml",
+        ".cfg",
+        ".ini",
+        ".txt",
+        ".md",
+        ".sh",
+        ".jsonl",
+        ".csv",
+        # GPU sources. Reading and patching a kernel is the same read-only /
+        # existing-file-only operation as a Python file, so the extension should
+        # not be the thing that blocks a GPU incident from being inspectable.
+        ".cu",
+        ".cuh",
+        ".c",
+        ".cc",
+        ".cpp",
+        ".h",
+        ".hpp",
+    }
 )
 
 # Anything that lets a shell interpret more than one command.

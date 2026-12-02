@@ -1,0 +1,1294 @@
+{
+  "run_id": "MSDEFORM-LIVE-001",
+  "run_mode": "live",
+  "layer_modes": {
+    "run_mode": "live",
+    "sie": "live",
+    "llm": "live",
+    "tools": "live"
+  },
+  "status": "needs_human",
+  "incident": {
+    "text": "Self-written CUDA multi-scale deformable attention forward pass in csrc/ms_deform_attn.cu is both incorrect and slow. Output does not match the PyTorch reference even for num_levels=1 and num_points=1, and the error grows as num_points increases. Throughput is roughly five times below the reference on an A100 at num_queries=20000, num_heads=8, head_dim=32, num_levels=4, num_points=4. The kernel was written from scratch rather than derived from mmcv. This is a standalone kernel: there are no training metrics, no profiler trace and no log capture, and the repository has no build system because the caller compiles the file into its extension module. The file must keep its existing path and the exported solve() signature.",
+    "repository": "C:\\Users\\asus\\Downloads\\wraptrace\\live_tests\\msdeform\\repo",
+    "base_sha": null,
+    "target_sha": null,
+    "type": "THROUGHPUT_REGRESSION",
+    "severity": "HIGH",
+    "confidence": 0.9696
+  },
+  "diagnosis": {
+    "consensus_status": "UNRESOLVED",
+    "root_cause_hypothesis_id": null,
+    "agreed_diagnosis": null,
+    "rationale": "consensus output could not be parsed: empty model output",
+    "dissent": [],
+    "missing_evidence": [],
+    "next_action": "HUMAN_REVIEW"
+  },
+  "hypotheses": [
+    {
+      "hypothesis_id": "H-GPU-1",
+      "agent_id": "gpu_specialist",
+      "claim": "The ~5x throughput deficit is a kernel-internal latency/occupancy stall: the from-scratch forward pass issues per-point, per-level scalar global loads of sampling locations and attention weights with no shared-memory staging or vectorisation, so the kernel is memory-latency-bound at head_dim=32 rather than compute-bound, and the stall scales with num_levels*num_points.",
+      "confidence": 0.3,
+      "supporting_observations": [
+        "sie.classification",
+        "sie.extraction",
+        "repo.metadata"
+      ],
+      "contradicting_observations": [
+        "gpu.telemetry",
+        "repro.benchmark",
+        "training.metrics"
+      ],
+      "supporting_evidence_ids": [
+        "SIE-OBS-001",
+        "SIE-OBS-002",
+        "CODE-OBS-003"
+      ],
+      "contradicting_evidence_ids": [
+        "GPU-OBS-001",
+        "GPU-OBS-002",
+        "VERIFY-001",
+        "TRAIN-OBS-001"
+      ],
+      "proposed_experiments": [
+        "Time the kernel with CUDA events after warmup at fixed num_queries=20000, num_heads=8, head_dim=32 while sweeping num_levels in {1,2,4} at num_points=1: if per-call time is flat in num_levels the stall is per-query overhead, if it scales linearly the stall is per-level load traffic.",
+        "Run the same shapes with the attention-weight tensor pre-transposed to the layout the kernel indexes contiguously and compare achieved bandwidth; a large speedup confirms uncoalesced weight loads as the stall source.",
+        "Compare measured achieved occupancy and DRAM throughput against the roofline prediction for this shape; if achieved bandwidth is far below peak while SM issue slots are idle, the kernel is latency-bound rather than compute-bound."
+      ],
+      "status": "SUPPORTED"
+    },
+    {
+      "hypothesis_id": "H-GPU-2",
+      "agent_id": "gpu_specialist",
+      "claim": "The correctness error and the throughput loss share one hardware-visible root cause: the per-point sampling-location/weight offset arithmetic uses a wrong stride or level offset, which both mis-addresses values (error growing with num_points) and forces strided, uncoalesced global accesses that dominate runtime.",
+      "confidence": 0.25,
+      "supporting_observations": [
+        "sie.extraction",
+        "code.git_history",
+        "repo.metadata"
+      ],
+      "contradicting_observations": [
+        "gpu.telemetry",
+        "repro.benchmark"
+      ],
+      "supporting_evidence_ids": [
+        "SIE-OBS-001",
+        "CODE-OBS-003",
+        "CODE-OBS-002"
+      ],
+      "contradicting_evidence_ids": [
+        "GPU-OBS-002",
+        "GPU-OBS-001"
+      ],
+      "proposed_experiments": [
+        "Run the kernel at num_levels=1, num_points=1 and dump the raw sampling-location and weight addresses touched per query; if the address stride between consecutive points is not the element size of the innermost dimension, the indexing layout is wrong and the loads are uncoalesced.",
+        "Time the kernel with num_points=1 versus num_points=4 at identical num_queries/num_heads/head_dim: a super-linear (worse than 4x) time growth indicates per-point strided access amplification rather than proportional work.",
+        "Compare the kernel's output against the PyTorch reference at num_points=1 with a single non-zero weight on point 0 only; if the mismatch persists, the defect is in base-offset arithmetic, not in point accumulation."
+      ],
+      "status": "SUPPORTED"
+    },
+    {
+      "hypothesis_id": "H-GPU-3",
+      "agent_id": "gpu_specialist",
+      "claim": "The reported 5x gap is not yet attributable to any GPU stall because no GPU telemetry, profiler trace, benchmark harness or training metrics exist for this run, so the figure may reflect an un-warmed or non-like-for-like comparison (dtype, contiguity, or reference-side fusion) rather than a hardware-visible inefficiency.",
+      "confidence": 0.2,
+      "supporting_observations": [
+        "gpu.telemetry",
+        "repro.benchmark",
+        "training.metrics",
+        "repo.metadata",
+        "history.structural"
+      ],
+      "contradicting_observations": [
+        "sie.classification"
+      ],
+      "supporting_evidence_ids": [
+        "GPU-OBS-001",
+        "GPU-OBS-002",
+        "VERIFY-001",
+        "TRAIN-OBS-001",
+        "CODE-OBS-001",
+        "HIST-OBS-002"
+      ],
+      "contradicting_evidence_ids": [
+        "SIE-OBS-002"
+      ],
+      "proposed_experiments": [
+        "Re-time both the custom kernel and the PyTorch reference in the same process, same dtype, same contiguous inputs, with identical warmup and CUDA-event timing; if the ratio collapses below ~1.5x the reported 5x is a measurement artifact.",
+        "Capture a short utilisation trace during a single forward call to establish whether the GPU is actually idle between launches (host-side gap) or busy-but-slow inside the kernel; the two demand different follow-up work."
+      ],
+      "status": "SUPPORTED"
+    },
+    {
+      "hypothesis_id": "H-ML-1",
+      "agent_id": "ml_specialist",
+      "claim": "The output mismatch that grows monotonically with num_points is a per-point accumulation/indexing defect in the hand-written forward pass (e.g. sampling-offset or level-stride indexing, or a missing/incorrect normalisation over the point set) rather than a floating-point precision effect, which is why it already appears at num_levels=1, num_points=1.",
+      "confidence": 0.3,
+      "supporting_observations": [
+        "sie.extraction",
+        "repo.metadata",
+        "code.git_history"
+      ],
+      "contradicting_observations": [
+        "training.metrics",
+        "repro.benchmark"
+      ],
+      "supporting_evidence_ids": [
+        "CODE-OBS-003",
+        "SIE-OBS-001",
+        "CODE-OBS-001",
+        "CODE-OBS-002"
+      ],
+      "contradicting_evidence_ids": [
+        "TRAIN-OBS-001",
+        "VERIFY-001"
+      ],
+      "proposed_experiments": [
+        "Sweep num_points in {1,2,4,8} at num_levels=1 with num_queries=1, num_heads=1, head_dim=1 and report max-abs error against the PyTorch reference per point index; a defect localised to a specific point index falsifies a global normalisation bug and confirms an indexing bug.",
+        "Set all sampling offsets to exactly zero and all attention weights to a uniform 1/num_points, then compare against the reference: if the error persists, the defect is in indexing/accumulation rather than in offset or weight computation.",
+        "Run the same comparison in float64 on both sides; if the error does not shrink, precision is excluded as the cause."
+      ],
+      "status": "SUPPORTED"
+    },
+    {
+      "hypothesis_id": "H-ML-2",
+      "agent_id": "ml_specialist",
+      "claim": "Part of the error growth with num_points is numerical: accumulation of attention-weighted samples across points and levels is not carried in a stable fp32 accumulator (or an accumulator/shared-memory buffer is not fully initialised), so rounding and stale-value contributions compound as the point count rises.",
+      "confidence": 0.2,
+      "supporting_observations": [
+        "history.match",
+        "sie.extraction"
+      ],
+      "contradicting_observations": [
+        "training.metrics",
+        "gpu.telemetry"
+      ],
+      "supporting_evidence_ids": [
+        "CODE-OBS-003"
+      ],
+      "contradicting_evidence_ids": [
+        "SIE-OBS-001",
+        "HIST-OBS-001",
+        "HIST-OBS-002",
+        "TRAIN-OBS-002"
+      ],
+      "proposed_experiments": [
+        "Scan kernel outputs and intermediate accumulators for NaN/Inf at num_points=4 and num_levels=4; a clean scan weakens this hypothesis relative to H-ML-1.",
+        "Zero-initialise every accumulator and shared-memory staging buffer explicitly and re-run the num_points sweep; if the error curve is unchanged, uninitialised state is excluded.",
+        "Compare fp32-accumulate against fp64-accumulate inside the kernel at fixed num_points=4; a large error reduction implicates accumulation precision, no change implicates indexing."
+      ],
+      "status": "CONTRADICTED"
+    },
+    {
+      "hypothesis_id": "H-ML-3",
+      "agent_id": "ml_specialist",
+      "claim": "The reported ~5x throughput deficit is a memory-access and launch-configuration property of the from-scratch kernel (uncoalesced per-point gathers, no shared-memory staging of value tensors, poor occupancy at head_dim=32), not a training-dynamics or numerical-stability phenomenon.",
+      "confidence": 0.15,
+      "supporting_observations": [
+        "sie.classification",
+        "repo.metadata"
+      ],
+      "contradicting_observations": [
+        "repro.benchmark",
+        "gpu.telemetry"
+      ],
+      "supporting_evidence_ids": [
+        "SIE-OBS-002",
+        "CODE-OBS-003",
+        "CODE-OBS-001"
+      ],
+      "contradicting_evidence_ids": [
+        "VERIFY-001",
+        "GPU-OBS-001",
+        "GPU-OBS-002"
+      ],
+      "proposed_experiments": [
+        "Measure kernel-only wall time and achieved memory bandwidth for the kernel and the reference at num_queries=20000, num_heads=8, head_dim=32, num_levels=4, num_points=4 on the A100; without this measurement the 5x figure cannot be attributed to any cause.",
+        "Sweep num_queries in {1000, 5000, 20000} and report time per query for both implementations; a flat per-query cost indicates a per-query inefficiency, while a rising cost indicates an occupancy or launch-configuration limit.",
+        "Capture a profiler trace of both implementations and compare memory-throughput and occupancy counters; this is the only evidence that can convert this hypothesis from assertion to claim."
+      ],
+      "status": "SUPPORTED"
+    },
+    {
+      "hypothesis_id": "H-CODE-1",
+      "agent_id": "code_specialist",
+      "claim": "The kernel addresses value and output in a d-major permuted layout (value index built as ((d*num_heads + h) * (level_offset + h_l*w_l)) + cy*w_l + cx and output index as (d*num_heads + h)*num_queries + q) instead of the documented [S][num_heads][head_dim] and [num_queries][num_heads][head_dim] layouts, so it reads the wrong value elements and writes a transposed output, which by itself breaks agreement with the PyTorch reference at num_levels=1 and num_points=1.",
+      "confidence": 0.78,
+      "supporting_observations": [
+        "code.git_history",
+        "repo.metadata"
+      ],
+      "contradicting_observations": [
+        "history.structural"
+      ],
+      "supporting_evidence_ids": [
+        "CODE-OBS-003",
+        "CODE-OBS-002",
+        "CODE-OBS-001"
+      ],
+      "contradicting_evidence_ids": [
+        "HIST-OBS-002"
+      ],
+      "proposed_experiments": [
+        "Run the kernel at num_queries=1, num_heads=1, head_dim=1, num_levels=1, num_points=1 on a 1x1 level with attn_weight=1.0 and compare to a CPU reference: a mismatch here isolates addressing from weight handling, because with H=D=1 the permutation collapses and only the level_offset/stride term remains.",
+        "Repeat the same 1x1 case with num_heads=2, head_dim=2 and a value tensor whose entries are distinct primes; check whether the returned element order matches [S][H][D] or the d-major order the code computes, which discriminates a layout permutation from a pure offset error.",
+        "Compare against the reference with num_levels=1, num_points=1 but non-square levels (e.g. H=2, W=8) to test whether the spatial_shapes read order (code takes spatial_shapes[2*l] as w_l while the documented contract is (H_l, W_l)) contributes a second, independent error."
+      ],
+      "status": "SUPPORTED"
+    },
+    {
+      "hypothesis_id": "H-CODE-2",
+      "agent_id": "code_specialist",
+      "claim": "attn_weight is applied twice per sample (each interpolation term is already multiplied by weight inside 'interp', and the accumulator then adds 'weight * interp'), so the kernel returns a weight-squared contribution whose deviation from the reference grows monotonically as num_points and num_levels increase.",
+      "confidence": 0.7,
+      "supporting_observations": [
+        "code.git_history",
+        "sie.extraction"
+      ],
+      "contradicting_observations": [
+        "history.match"
+      ],
+      "supporting_evidence_ids": [
+        "CODE-OBS-003",
+        "SIE-OBS-001"
+      ],
+      "contradicting_evidence_ids": [
+        "HIST-OBS-001"
+      ],
+      "proposed_experiments": [
+        "Hold geometry fixed at num_levels=1, num_points=1, num_heads=1, head_dim=1 and sweep attn_weight over {0.25, 0.5, 1.0}: a reference-matching kernel scales output linearly in weight, whereas the weight-squared defect produces 0.0625, 0.25, 1.0 \u2014 this discriminates H-CODE-2 from H-CODE-1 without needing a profiler.",
+        "With num_levels=1 and num_points=2, set the two weights to (0.5, 0.5) and to (1.0, 0.0) and compare the two outputs; a correct kernel gives identical results, a weight-squared kernel gives 0.5 versus 1.0 of the same interpolated value."
+      ],
+      "status": "SUPPORTED"
+    },
+    {
+      "hypothesis_id": "H-CODE-3",
+      "agent_id": "code_specialist",
+      "claim": "The roughly 5x throughput deficit at num_queries=20000, num_heads=8, head_dim=32, num_levels=4, num_points=4 is dominated by the gather addressing pattern (each thread performs 4 scattered global loads per point whose stride is scaled by (level_offset + h_l*w_l) and by d*num_heads, destroying coalescing), compounded by an O(num_levels^2) prefix-sum recomputed from global memory per thread, a per-point __powf(1.0f, 2.0f) SFU call, and two cudaDeviceSynchronize calls per solve() invocation.",
+      "confidence": 0.5,
+      "supporting_observations": [
+        "code.git_history",
+        "repo.metadata"
+      ],
+      "contradicting_observations": [
+        "history.structural",
+        "history.match"
+      ],
+      "supporting_evidence_ids": [
+        "CODE-OBS-003",
+        "CODE-OBS-002",
+        "CODE-OBS-001"
+      ],
+      "contradicting_evidence_ids": [
+        "HIST-OBS-002",
+        "HIST-OBS-001",
+        "GPU-OBS-002",
+        "VERIFY-001"
+      ],
+      "proposed_experiments": [
+        "Time four isolated variants at the exact incident shape with CUDA events (warmup + 50 iterations, median): (a) as-is, (b) __powf term removed, (c) prefix sum hoisted out of the level loop into a per-block shared/constant array, (d) both cudaDeviceSynchronize calls removed. The variant that recovers the largest fraction of the 5x gap identifies the dominant contributor; if none of them recovers more than ~20%, the gather addressing term is implicated instead.",
+        "Run the as-is kernel under Nsight Compute at the incident shape and read the global-load efficiency / sectors-per-request and the warp stall reasons: a memory-bound profile with low coalescing supports the addressing term, whereas an SFU or barrier stall profile would falsify it.",
+        "Compare the as-is kernel against a version that keeps the same arithmetic but indexes value as ((s*num_heads + h)*head_dim + d) with consecutive threads varying d, and measure both correctness and time; a large simultaneous gain in both would show the addressing defect is common to the correctness and throughput symptoms."
+      ],
+      "status": "SUPPORTED"
+    },
+    {
+      "hypothesis_id": "H-GPU-1",
+      "agent_id": "gpu_specialist",
+      "claim": "The ~5x throughput deficit, if real, is device-side (in-kernel) rather than host-side launch overhead, and its cost should scale with num_levels*num_points because that product is the only per-query work multiplier in the reported shape (num_queries=20000, num_heads=8, head_dim=32, num_levels=4, num_points=4). The specific mechanism \u2014 per-point scalar global loads of sampling locations and attention weights with no shared-memory staging or vectorisation, making the kernel latency-bound at head_dim=32 \u2014 is withdrawn as unverified: no observation in the catalogue exposes the kernel's memory access pattern.",
+      "confidence": 0.2,
+      "supporting_observations": [
+        "sie.extraction",
+        "sie.classification",
+        "code.file.ms_deform_attn"
+      ],
+      "contradicting_observations": [
+        "gpu.telemetry",
+        "gpu.profile",
+        "repro.benchmark",
+        "training.metrics"
+      ],
+      "supporting_evidence_ids": [
+        "SIE-OBS-001",
+        "SIE-OBS-002",
+        "CODE-OBS-003"
+      ],
+      "contradicting_evidence_ids": [
+        "GPU-OBS-001",
+        "GPU-OBS-002",
+        "VERIFY-001",
+        "TRAIN-OBS-001"
+      ],
+      "proposed_experiments": [
+        "Time the kernel with CUDA events after warmup at fixed num_queries=20000, num_heads=8, head_dim=32 while sweeping num_levels in {1,2,4} at num_points=1: flat per-call time indicates per-query fixed overhead, linear scaling indicates per-level work dominates.",
+        "Repeat the sweep at num_points=4 and compare the num_points=1 vs num_points=4 ratio at identical num_queries/num_heads/head_dim: a ratio materially worse than 4x indicates per-point access amplification rather than proportional work.",
+        "Capture a short utilisation trace over a single forward call to establish whether the GPU is idle between launches (host-side gap) or busy-but-slow inside the kernel; only the latter supports this hypothesis."
+      ],
+      "status": "SUPPORTED"
+    },
+    {
+      "hypothesis_id": "H-GPU-2",
+      "agent_id": "gpu_specialist",
+      "claim": "The correctness defect is in the per-point/per-level sampling-location and attention-weight offset arithmetic: the output mismatches the PyTorch reference even at num_levels=1 and num_points=1, and the error grows with num_points, which is the signature of a wrong point stride or level offset rather than a wrong reduction. This is a correctness hypothesis only; I no longer claim it is the same root cause as the throughput loss.",
+      "confidence": 0.45,
+      "supporting_observations": [
+        "sie.extraction",
+        "code.file.ms_deform_attn",
+        "code.git_history"
+      ],
+      "contradicting_observations": [
+        "gpu.profile",
+        "gpu.telemetry"
+      ],
+      "supporting_evidence_ids": [
+        "SIE-OBS-001",
+        "CODE-OBS-003",
+        "CODE-OBS-002"
+      ],
+      "contradicting_evidence_ids": [
+        "GPU-OBS-002",
+        "GPU-OBS-001"
+      ],
+      "proposed_experiments": [
+        "Compare kernel output against the PyTorch reference at num_levels=1, num_points=1 with a single non-zero attention weight on point 0 only; a persisting mismatch localises the defect to base-offset arithmetic rather than point accumulation.",
+        "Dump the raw sampling-location and weight addresses touched per query at num_levels=1, num_points=1 and check whether the stride between consecutive points equals the element size of the innermost dimension.",
+        "Run num_points in {1,2,4} at fixed everything else and fit the error growth: linear-in-num_points growth indicates a per-point stride error, sub-linear or saturating growth indicates a reduction/weighting error."
+      ],
+      "status": "SUPPORTED"
+    },
+    {
+      "hypothesis_id": "H-GPU-3",
+      "agent_id": "gpu_specialist",
+      "claim": "The reported 5x figure is currently unvalidated as a hardware-visible inefficiency: there is no benchmark harness, no GPU telemetry, no profiler trace and no training metrics for this run, so the ratio may reflect an un-warmed or non-like-for-like comparison (dtype, contiguity, or reference-side fusion) rather than a device-side stall. This is a measurement-validity caveat that gates ranking of H-GPU-1, not a competing root cause.",
+      "confidence": 0.4,
+      "supporting_observations": [
+        "gpu.telemetry",
+        "gpu.profile",
+        "repro.benchmark",
+        "training.metrics",
+        "repo.metadata",
+        "history.structural"
+      ],
+      "contradicting_observations": [
+        "sie.classification"
+      ],
+      "supporting_evidence_ids": [
+        "GPU-OBS-001",
+        "GPU-OBS-002",
+        "VERIFY-001",
+        "TRAIN-OBS-001",
+        "CODE-OBS-001",
+        "HIST-OBS-002"
+      ],
+      "contradicting_evidence_ids": [
+        "SIE-OBS-002"
+      ],
+      "proposed_experiments": [
+        "Re-time the custom kernel and the PyTorch reference in the same process, same dtype, same contiguous inputs, with identical warmup and CUDA-event timing; a ratio collapsing below ~1.5x confirms the 5x is a measurement artifact.",
+        "Record the exact input dtype, memory layout and reference implementation variant used for the reported 5x so the comparison can be shown to be like-for-like."
+      ],
+      "status": "SUPPORTED"
+    },
+    {
+      "hypothesis_id": "H-ML-1",
+      "agent_id": "ml_specialist",
+      "claim": "The output mismatch that is already present at num_levels=1, num_points=1 and grows monotonically with num_points is a per-point sampling/indexing or accumulation defect in the hand-written forward pass in csrc/ms_deform_attn.cu (sampling-offset or level-stride indexing, or a missing/incorrect normalisation over the point set), not a floating-point precision effect.",
+      "confidence": 0.45,
+      "supporting_observations": [
+        "code.file.ms_deform_attn",
+        "sie.extraction",
+        "repo.metadata",
+        "code.git_history"
+      ],
+      "contradicting_observations": [
+        "training.metrics",
+        "repro.benchmark"
+      ],
+      "supporting_evidence_ids": [
+        "CODE-OBS-003",
+        "SIE-OBS-001",
+        "CODE-OBS-001",
+        "CODE-OBS-002"
+      ],
+      "contradicting_evidence_ids": [
+        "TRAIN-OBS-001",
+        "VERIFY-001"
+      ],
+      "proposed_experiments": [
+        "Sweep num_points in {1,2,4,8} at num_levels=1 with num_queries=1, num_heads=1, head_dim=1 and report max-abs error against the PyTorch reference per point index; a defect localised to a specific point index falsifies a global normalisation bug and confirms an indexing bug.",
+        "Set all sampling offsets to exactly zero and all attention weights to a uniform 1/num_points, then compare against the reference: if the error persists, the defect is in indexing/accumulation rather than in offset or weight computation.",
+        "Run the same comparison in float64 on both sides; if the error does not shrink, precision is excluded as the cause (this absorbs the surviving part of the withdrawn H-ML-2).",
+        "Compare fp32-accumulate against fp64-accumulate inside the kernel at fixed num_points=4: a large error reduction would revive an accumulation-precision component, no change confirms indexing."
+      ],
+      "status": "SUPPORTED"
+    },
+    {
+      "hypothesis_id": "H-ML-2",
+      "agent_id": "ml_specialist",
+      "claim": "Withdrawn as an explanation of the base mismatch. A residual, second-order possibility remains that accumulation precision or an uninitialised staging buffer contributes to the growth of error between num_points=1 and num_points=4, but it cannot account for the num_points=1 mismatch and has no live support in this run.",
+      "confidence": 0.05,
+      "supporting_observations": [
+        "code.file.ms_deform_attn"
+      ],
+      "contradicting_observations": [
+        "sie.extraction",
+        "history.match",
+        "history.structural",
+        "training.nan_scan"
+      ],
+      "supporting_evidence_ids": [
+        "CODE-OBS-003"
+      ],
+      "contradicting_evidence_ids": [
+        "SIE-OBS-001",
+        "HIST-OBS-001",
+        "HIST-OBS-002",
+        "TRAIN-OBS-002"
+      ],
+      "proposed_experiments": [
+        "Scan kernel outputs and intermediate accumulators for NaN/Inf at num_points=4, num_levels=4; a clean scan closes this residual branch.",
+        "Zero-initialise every accumulator and shared-memory staging buffer explicitly and re-run the num_points sweep; an unchanged error curve excludes uninitialised state."
+      ],
+      "status": "CONTRADICTED"
+    },
+    {
+      "hypothesis_id": "H-ML-3",
+      "agent_id": "ml_specialist",
+      "claim": "The reported ~5x throughput deficit is a property of the from-scratch kernel implementation and its launch/memory-access configuration, not a training-dynamics or numerical-stability phenomenon; the specific mechanism (uncoalesced per-point gathers, absent shared-memory staging of value tensors, occupancy at head_dim=32) remains an untested candidate rather than a claim.",
+      "confidence": 0.12,
+      "supporting_observations": [
+        "sie.classification",
+        "code.file.ms_deform_attn",
+        "repo.metadata"
+      ],
+      "contradicting_observations": [
+        "repro.benchmark",
+        "gpu.telemetry",
+        "gpu.profile"
+      ],
+      "supporting_evidence_ids": [
+        "SIE-OBS-002",
+        "CODE-OBS-003",
+        "CODE-OBS-001"
+      ],
+      "contradicting_evidence_ids": [
+        "VERIFY-001",
+        "GPU-OBS-001",
+        "GPU-OBS-002"
+      ],
+      "proposed_experiments": [
+        "Measure kernel-only wall time and achieved memory bandwidth for the kernel and the reference at num_queries=20000, num_heads=8, head_dim=32, num_levels=4, num_points=4 on the A100; without this measurement the 5x figure cannot be attributed to any cause.",
+        "Sweep num_queries in {1000, 5000, 20000} and report time per query for both implementations; a flat per-query cost indicates a per-query inefficiency, a rising cost indicates an occupancy or launch-configuration limit.",
+        "Capture a profiler trace of both implementations and compare memory-throughput and occupancy counters; this is the only evidence that can convert the mechanism from candidate to claim."
+      ],
+      "status": "SUPPORTED"
+    },
+    {
+      "hypothesis_id": "H-CODE-1",
+      "agent_id": "code_specialist",
+      "claim": "The kernel addresses value and output in a d-major permuted layout (value index built as ((d*num_heads + h) * (level_offset + h_l*w_l)) + cy*w_l + cx and output index as (d*num_heads + h)*num_queries + q) instead of the documented [S][num_heads][head_dim] and [num_queries][num_heads][head_dim] layouts, so it reads the wrong value elements and writes a transposed output, which by itself breaks agreement with the PyTorch reference at num_levels=1 and num_points=1.",
+      "confidence": 0.8,
+      "supporting_observations": [
+        "code.file.ms_deform_attn",
+        "code.git_history",
+        "repo.metadata"
+      ],
+      "contradicting_observations": [
+        "history.structural"
+      ],
+      "supporting_evidence_ids": [
+        "CODE-OBS-003",
+        "CODE-OBS-002",
+        "CODE-OBS-001"
+      ],
+      "contradicting_evidence_ids": [
+        "HIST-OBS-002"
+      ],
+      "proposed_experiments": [
+        "Run the kernel at num_queries=1, num_heads=1, head_dim=1, num_levels=1, num_points=1 on a 1x1 level with attn_weight=1.0 and compare to a CPU reference: a mismatch here isolates addressing from weight handling, because with H=D=1 the permutation collapses and only the level_offset/stride term remains.",
+        "Repeat the same 1x1 case with num_heads=2, head_dim=2 and a value tensor whose entries are distinct primes; check whether the returned element order matches [S][H][D] or the d-major order the code computes, which discriminates a layout permutation from a pure offset error.",
+        "Compare against the reference with num_levels=1, num_points=1 but non-square levels (e.g. H=2, W=8) to test whether the spatial_shapes read order (code takes spatial_shapes[2*l] as w_l while the documented contract is (H_l, W_l)) contributes a second, independent error."
+      ],
+      "status": "SUPPORTED"
+    },
+    {
+      "hypothesis_id": "H-CODE-2",
+      "agent_id": "code_specialist",
+      "claim": "attn_weight is applied twice per sample (each interpolation term is already multiplied by weight inside 'interp', and the accumulator then adds 'weight * interp'), so the kernel returns sum_i w_i^2 * v_i where the reference returns sum_i w_i * v_i; the per-point deviation is bounded by the weight distribution rather than monotone in num_points, but the total error grows with the number of contributing points and levels because every term carries the extra factor w_i.",
+      "confidence": 0.65,
+      "supporting_observations": [
+        "code.file.ms_deform_attn",
+        "sie.extraction"
+      ],
+      "contradicting_observations": [
+        "history.match"
+      ],
+      "supporting_evidence_ids": [
+        "CODE-OBS-003",
+        "SIE-OBS-001"
+      ],
+      "contradicting_evidence_ids": [
+        "HIST-OBS-001"
+      ],
+      "proposed_experiments": [
+        "Hold geometry fixed at num_levels=1, num_points=1, num_heads=1, head_dim=1 and sweep attn_weight over {0.25, 0.5, 1.0}: a reference-matching kernel scales output linearly in weight, whereas the weight-squared defect produces 0.0625, 0.25, 1.0 \u2014 this discriminates H-CODE-2 from H-CODE-1 without needing a profiler.",
+        "With num_levels=1 and num_points=2, set both weights to 0.5 and make the two sampled value locations identical (v1 == v2): a correct kernel returns 0.5*v, a weight-squared kernel returns 0.25*v \u2014 the corrected form of the invalid (0.5,0.5) vs (1.0,0.0) comparison, which only discriminates when v1 == v2."
+      ],
+      "status": "SUPPORTED"
+    },
+    {
+      "hypothesis_id": "H-CODE-3",
+      "agent_id": "code_specialist",
+      "claim": "The roughly 5x throughput deficit at num_queries=20000, num_heads=8, head_dim=32, num_levels=4, num_points=4 is dominated by the gather addressing pattern (each thread performs 4 scattered global loads per point whose stride is scaled by (level_offset + h_l*w_l) and by d*num_heads, destroying coalescing), compounded by an O(num_levels^2) prefix-sum recomputed from global memory per thread; the two cudaDeviceSynchronize calls and the __powf(1.0f, 2.0f) term are withdrawn as contributors because the former is negligible against a 20000-query launch and the latter is a compile-time constant.",
+      "confidence": 0.4,
+      "supporting_observations": [
+        "code.file.ms_deform_attn",
+        "code.git_history",
+        "repo.metadata"
+      ],
+      "contradicting_observations": [
+        "history.structural",
+        "history.match",
+        "gpu.profile",
+        "repro.benchmark"
+      ],
+      "supporting_evidence_ids": [
+        "CODE-OBS-003",
+        "CODE-OBS-002",
+        "CODE-OBS-001"
+      ],
+      "contradicting_evidence_ids": [
+        "HIST-OBS-002",
+        "HIST-OBS-001",
+        "GPU-OBS-002",
+        "VERIFY-001"
+      ],
+      "proposed_experiments": [
+        "Time two isolated variants at the exact incident shape with CUDA events (warmup + 50 iterations, median): (a) as-is, (b) prefix sum hoisted out of the level loop into a per-block shared/constant array. The variant that recovers the largest fraction of the 5x gap identifies the dominant contributor; if (b) recovers less than ~20%, the gather addressing term is implicated instead.",
+        "Run the as-is kernel under Nsight Compute at the incident shape and read the global-load efficiency / sectors-per-request and the warp stall reasons: a memory-bound profile with low coalescing supports the addressing term, whereas an SFU or barrier stall profile would falsify it.",
+        "Compare the as-is kernel against a version that keeps the same arithmetic but indexes value as ((s*num_heads + h)*head_dim + d) with consecutive threads varying d, and measure both correctness and time; a large simultaneous gain in both would show the addressing defect is common to the correctness and throughput symptoms."
+      ],
+      "status": "SUPPORTED"
+    }
+  ],
+  "experiments": [],
+  "log_intelligence": {
+    "provided": false,
+    "files": [],
+    "burst_metadata": {
+      "burst_count": 0,
+      "line_count": 0,
+      "provided": false
+    },
+    "group_statistics": {
+      "group_count": 0,
+      "line_count": 0,
+      "provided": false
+    },
+    "groups": [],
+    "novel_groups": [],
+    "recurring_groups": [],
+    "extractions": [],
+    "historical_log_groups": [
+      {
+        "incident_id": "HIST-002",
+        "log_group_matches": [],
+        "structural_overlap": {
+          "jaccard": 0.0,
+          "containment": 0.0,
+          "shared": 0.0
+        },
+        "shared_templates": []
+      },
+      {
+        "incident_id": "HIST-001",
+        "log_group_matches": [],
+        "structural_overlap": {
+          "jaccard": 0.0,
+          "containment": 0.0,
+          "shared": 0.0
+        },
+        "shared_templates": []
+      },
+      {
+        "incident_id": "HIST-003",
+        "log_group_matches": [],
+        "structural_overlap": {
+          "jaccard": 0.0,
+          "containment": 0.0,
+          "shared": 0.0
+        },
+        "shared_templates": []
+      }
+    ],
+    "artifacts": {},
+    "artifact": null,
+    "errors": []
+  },
+  "historical_intelligence": {
+    "matches": [
+      {
+        "incident_id": "HIST-002",
+        "title": "CUDA OOM after doubling batch size",
+        "summary": "Peak memory rose above the device limit immediately after batch_size was doubled.",
+        "root_cause": "Activation memory scaled with batch size without gradient accumulation.",
+        "fix": "Halve the micro-batch and accumulate gradients.",
+        "fix_verified": true,
+        "tags": [
+          "oom",
+          "memory",
+          "batch_size"
+        ],
+        "metrics": {
+          "batch_size": 1024,
+          "num_workers": 4,
+          "peak_vram_mb": 81234.0
+        },
+        "logs_path": "",
+        "source": "corpus",
+        "similarity": 0.4558,
+        "structural_overlap": {
+          "jaccard": 0.0,
+          "containment": 0.0,
+          "shared": 0.0
+        },
+        "metric_similarity": 0.0,
+        "score": 0.2823,
+        "log_group_matches": [],
+        "log_groups": [
+          {
+            "group_id": "LG-2538ec1b99",
+            "template_hash": "2538ec1b99e321e3",
+            "template": "run finished exit_code=<NUM>",
+            "level": "INFO",
+            "count": 1
+          },
+          {
+            "group_id": "LG-2799b01028",
+            "template_hash": "2799b0102814b3f5",
+            "template": "CUDA out of memory. Tried to allocate <NUM> MiB",
+            "level": "ERROR",
+            "count": 1
+          },
+          {
+            "group_id": "LG-4e37829470",
+            "template_hash": "4e37829470e7bec0",
+            "template": "starting training run id=HIST-<NUM> config=configs/train.yaml",
+            "level": "INFO",
+            "count": 1
+          },
+          {
+            "group_id": "LG-556f5150f9",
+            "template_hash": "556f5150f9308f33",
+            "template": "torch.cuda.OutOfMemoryError: CUDA out of memory",
+            "level": "ERROR",
+            "count": 1
+          },
+          {
+            "group_id": "LG-a72cdf410d",
+            "template_hash": "a72cdf410d2482e7",
+            "template": "allocated <NUM> MB on device cuda:<NUM>",
+            "level": "INFO",
+            "count": 1
+          },
+          {
+            "group_id": "LG-b1a8575761",
+            "template_hash": "b1a857576196f9ac",
+            "template": "step <NUM> loss=<NUM> grad_norm=<NUM> step_ms=<NUM> loader_wait_ms=<NUM>",
+            "level": "INFO",
+            "count": 1
+          },
+          {
+            "group_id": "LG-b3bd9a6188",
+            "template_hash": "b3bd9a618898995b",
+            "template": "resolved config batch_size=<NUM> num_workers=<NUM> hidden_dim=<NUM> precision=fp32",
+            "level": "INFO",
+            "count": 1
+          }
+        ],
+        "metric_comparison": {
+          "metrics": {},
+          "regressions": [],
+          "improvements": [],
+          "shared_metrics": []
+        },
+        "rank_components": {
+          "semantic": 0.4558,
+          "rerank": 0.5,
+          "structural": 0.0,
+          "metric": 0.0
+        },
+        "rerank_score": 0.0001
+      },
+      {
+        "incident_id": "HIST-001",
+        "title": "Throughput collapse after dataloader workers were disabled",
+        "summary": "A 2x throughput regression followed a config change that set num_workers to 0 while raising batch_size.",
+        "root_cause": "The loader serialised batch preparation, starving the GPU.",
+        "fix": "Restore num_workers to at least 4 and re-benchmark.",
+        "fix_verified": true,
+        "tags": [
+          "throughput",
+          "dataloader",
+          "num_workers"
+        ],
+        "metrics": {
+          "batch_size": 512,
+          "dataloader_wait_ms": 174.0,
+          "num_workers": 0,
+          "samples_per_second": 2601.4,
+          "val_accuracy": 0.58,
+          "val_loss": 1.84
+        },
+        "logs_path": "",
+        "source": "corpus",
+        "similarity": 0.4385,
+        "structural_overlap": {
+          "jaccard": 0.0,
+          "containment": 0.0,
+          "shared": 0.0
+        },
+        "metric_similarity": 0.0,
+        "score": 0.2754,
+        "log_group_matches": [],
+        "log_groups": [
+          {
+            "group_id": "LG-807eb45886",
+            "template_hash": "807eb458860a365a",
+            "template": "dataloader wait <NUM> ms exceeded compute time <NUM> ms",
+            "level": "WARN",
+            "count": 2
+          },
+          {
+            "group_id": "LG-b1a8575761",
+            "template_hash": "b1a857576196f9ac",
+            "template": "step <NUM> loss=<NUM> grad_norm=<NUM> step_ms=<NUM> loader_wait_ms=<NUM>",
+            "level": "INFO",
+            "count": 2
+          },
+          {
+            "group_id": "LG-2538ec1b99",
+            "template_hash": "2538ec1b99e321e3",
+            "template": "run finished exit_code=<NUM>",
+            "level": "INFO",
+            "count": 1
+          },
+          {
+            "group_id": "LG-4e37829470",
+            "template_hash": "4e37829470e7bec0",
+            "template": "starting training run id=HIST-<NUM> config=configs/train.yaml",
+            "level": "INFO",
+            "count": 1
+          },
+          {
+            "group_id": "LG-a29c7b1327",
+            "template_hash": "a29c7b13277175cc",
+            "template": "throughput summary samples_per_second=<NUM> median_step_ms=<NUM>",
+            "level": "INFO",
+            "count": 1
+          },
+          {
+            "group_id": "LG-b3bd9a6188",
+            "template_hash": "b3bd9a618898995b",
+            "template": "resolved config batch_size=<NUM> num_workers=<NUM> hidden_dim=<NUM> precision=fp32",
+            "level": "INFO",
+            "count": 1
+          },
+          {
+            "group_id": "LG-b9e56ca0a0",
+            "template_hash": "b9e56ca0a0363010",
+            "template": "dataloader worker count is <NUM>; batch preparation is serialised",
+            "level": "WARN",
+            "count": 1
+          },
+          {
+            "group_id": "LG-fc05411efb",
+            "template_hash": "fc05411efb284707",
+            "template": "throughput below baseline samples_per_second=<NUM> expected=<NUM>",
+            "level": "WARN",
+            "count": 1
+          }
+        ],
+        "metric_comparison": {
+          "metrics": {},
+          "regressions": [],
+          "improvements": [],
+          "shared_metrics": []
+        },
+        "rank_components": {
+          "semantic": 0.4385,
+          "rerank": 0.5001,
+          "structural": 0.0,
+          "metric": 0.0
+        },
+        "rerank_score": 0.0003
+      },
+      {
+        "incident_id": "HIST-003",
+        "title": "NaN loss after switching to fp16",
+        "summary": "Loss became non-finite within 30 steps of enabling fp16 without loss scaling.",
+        "root_cause": "Gradient underflow in fp16.",
+        "fix": "Enable dynamic loss scaling or use bf16.",
+        "fix_verified": true,
+        "tags": [
+          "nan",
+          "instability",
+          "precision"
+        ],
+        "metrics": {
+          "batch_size": 256,
+          "num_workers": 4,
+          "samples_per_second": 5400.0,
+          "val_accuracy": 0.57
+        },
+        "logs_path": "",
+        "source": "corpus",
+        "similarity": 0.3749,
+        "structural_overlap": {
+          "jaccard": 0.0,
+          "containment": 0.0,
+          "shared": 0.0
+        },
+        "metric_similarity": 0.0,
+        "score": 0.25,
+        "log_group_matches": [],
+        "log_groups": [
+          {
+            "group_id": "LG-02f3c467a9",
+            "template_hash": "02f3c467a9e809f3",
+            "template": "resolved config batch_size=<NUM> num_workers=<NUM> hidden_dim=<NUM> precision=fp16",
+            "level": "INFO",
+            "count": 1
+          },
+          {
+            "group_id": "LG-2538ec1b99",
+            "template_hash": "2538ec1b99e321e3",
+            "template": "run finished exit_code=<NUM>",
+            "level": "INFO",
+            "count": 1
+          },
+          {
+            "group_id": "LG-2c6b23a14a",
+            "template_hash": "2c6b23a14a1261c7",
+            "template": "loss became NaN after enabling fp16 without loss scaling",
+            "level": "ERROR",
+            "count": 1
+          },
+          {
+            "group_id": "LG-4e37829470",
+            "template_hash": "4e37829470e7bec0",
+            "template": "starting training run id=HIST-<NUM> config=configs/train.yaml",
+            "level": "INFO",
+            "count": 1
+          },
+          {
+            "group_id": "LG-819e649f79",
+            "template_hash": "819e649f7912dc8c",
+            "template": "training aborted: numerical instability",
+            "level": "ERROR",
+            "count": 1
+          },
+          {
+            "group_id": "LG-b1a8575761",
+            "template_hash": "b1a857576196f9ac",
+            "template": "step <NUM> loss=<NUM> grad_norm=<NUM> step_ms=<NUM> loader_wait_ms=<NUM>",
+            "level": "INFO",
+            "count": 1
+          },
+          {
+            "group_id": "LG-ec39fd8334",
+            "template_hash": "ec39fd8334375396",
+            "template": "non-finite loss detected step=<NUM> value=nan",
+            "level": "WARN",
+            "count": 1
+          }
+        ],
+        "metric_comparison": {
+          "metrics": {},
+          "regressions": [],
+          "improvements": [],
+          "shared_metrics": []
+        },
+        "rank_components": {
+          "semantic": 0.3749,
+          "rerank": 0.5,
+          "structural": 0.0,
+          "metric": 0.0
+        },
+        "rerank_score": 0.0001
+      }
+    ],
+    "structural": [
+      {
+        "incident_id": "HIST-002",
+        "log_group_matches": [],
+        "structural_overlap": {
+          "jaccard": 0.0,
+          "containment": 0.0,
+          "shared": 0.0
+        },
+        "shared_templates": []
+      },
+      {
+        "incident_id": "HIST-001",
+        "log_group_matches": [],
+        "structural_overlap": {
+          "jaccard": 0.0,
+          "containment": 0.0,
+          "shared": 0.0
+        },
+        "shared_templates": []
+      },
+      {
+        "incident_id": "HIST-003",
+        "log_group_matches": [],
+        "structural_overlap": {
+          "jaccard": 0.0,
+          "containment": 0.0,
+          "shared": 0.0
+        },
+        "shared_templates": []
+      }
+    ],
+    "metric_comparison": {
+      "HIST-002": {
+        "metrics": {},
+        "regressions": [],
+        "improvements": [],
+        "shared_metrics": []
+      },
+      "HIST-001": {
+        "metrics": {},
+        "regressions": [],
+        "improvements": [],
+        "shared_metrics": []
+      },
+      "HIST-003": {
+        "metrics": {},
+        "regressions": [],
+        "improvements": [],
+        "shared_metrics": []
+      }
+    },
+    "verified_fixes": [
+      {
+        "incident_id": "HIST-002",
+        "title": "CUDA OOM after doubling batch size",
+        "fix": "Halve the micro-batch and accumulate gradients.",
+        "fix_verified": true,
+        "score": 0.2823,
+        "metric_comparison": {
+          "metrics": {},
+          "regressions": [],
+          "improvements": [],
+          "shared_metrics": []
+        }
+      },
+      {
+        "incident_id": "HIST-001",
+        "title": "Throughput collapse after dataloader workers were disabled",
+        "fix": "Restore num_workers to at least 4 and re-benchmark.",
+        "fix_verified": true,
+        "score": 0.2754,
+        "metric_comparison": {
+          "metrics": {},
+          "regressions": [],
+          "improvements": [],
+          "shared_metrics": []
+        }
+      },
+      {
+        "incident_id": "HIST-003",
+        "title": "NaN loss after switching to fp16",
+        "fix": "Enable dynamic loss scaling or use bf16.",
+        "fix_verified": true,
+        "score": 0.25,
+        "metric_comparison": {
+          "metrics": {},
+          "regressions": [],
+          "improvements": [],
+          "shared_metrics": []
+        }
+      }
+    ],
+    "retrieval_scores": {
+      "method": "semantic+rerank+structural+metric",
+      "weights": {
+        "semantic": 0.4,
+        "rerank": 0.2,
+        "structural": 0.25,
+        "metric": 0.15
+      },
+      "current_metrics": {},
+      "candidates": [
+        {
+          "incident_id": "HIST-002",
+          "score": 0.2823,
+          "components": {
+            "semantic": 0.4558,
+            "rerank": 0.5,
+            "structural": 0.0,
+            "metric": 0.0
+          }
+        },
+        {
+          "incident_id": "HIST-001",
+          "score": 0.2754,
+          "components": {
+            "semantic": 0.4385,
+            "rerank": 0.5001,
+            "structural": 0.0,
+            "metric": 0.0
+          }
+        },
+        {
+          "incident_id": "HIST-003",
+          "score": 0.25,
+          "components": {
+            "semantic": 0.3749,
+            "rerank": 0.5,
+            "structural": 0.0,
+            "metric": 0.0
+          }
+        }
+      ]
+    },
+    "writeback": null
+  },
+  "patch": {
+    "proposed": false,
+    "changed_existing_files": [],
+    "rationale": null,
+    "diff": "",
+    "applied": false,
+    "worktree": null,
+    "diff_artifact": null,
+    "approval": null,
+    "validation": {}
+  },
+  "verification": {},
+  "recommendations": [
+    {
+      "finding": "No agreed diagnosis was reached.",
+      "evidence_ids": [],
+      "affected_files": [],
+      "expected_benefit": "",
+      "risks": [],
+      "patch_justified": false
+    }
+  ],
+  "metrics": {
+    "metrics": {
+      "counters": {
+        "llm_calls{role=code_specialist,turn=critique}": 1,
+        "llm_calls{role=code_specialist,turn=response}": 1,
+        "llm_calls{role=code_specialist,turn=specialist}": 1,
+        "llm_calls{role=gpu_specialist,turn=critique}": 1,
+        "llm_calls{role=gpu_specialist,turn=response}": 1,
+        "llm_calls{role=gpu_specialist,turn=specialist}": 1,
+        "llm_calls{role=ml_specialist,turn=critique}": 1,
+        "llm_calls{role=ml_specialist,turn=response}": 1,
+        "llm_calls{role=ml_specialist,turn=specialist}": 1,
+        "react_tools_available{model=openai-chat,role=code_specialist}": 3,
+        "react_tools_available{model=openai-chat,role=gpu_specialist}": 4,
+        "react_tools_available{model=openai-chat,role=ml_specialist}": 3
+      },
+      "values": {},
+      "elapsed_s": 187.015
+    },
+    "budgets": {
+      "limits": {
+        "specialist_calls": 9,
+        "debate_rounds": 2,
+        "forged_tools": 2,
+        "experiments": 3,
+        "mcp_calls": 20,
+        "generated_tool_calls": 20
+      },
+      "used": {
+        "debate_rounds": 2,
+        "specialist_calls": 9
+      },
+      "remaining": {
+        "specialist_calls": 0,
+        "debate_rounds": 0,
+        "forged_tools": 2,
+        "experiments": 3,
+        "mcp_calls": 20,
+        "generated_tool_calls": 20
+      }
+    }
+  },
+  "metrics_artifact": "MSDEFORM-LIVE-001/metrics.json",
+  "claims": [
+    {
+      "claim": "historical precedent: HIST-002, HIST-001, HIST-003",
+      "evidence_ids": [
+        "HIST-OBS-001"
+      ],
+      "supported": true
+    }
+  ],
+  "evidence": [
+    {
+      "evidence_id": "CODE-OBS-001",
+      "key": "repo.metadata",
+      "source": "filesystem+git",
+      "source_mode": "live",
+      "kind": "source",
+      "weight": 2,
+      "trusted": true,
+      "summary": "repository repo: 0 python files, 0 config files, head ce575e4b91cb",
+      "artifact_path": null
+    },
+    {
+      "evidence_id": "SIE-OBS-001",
+      "key": "sie.extraction",
+      "source": "gliner2-large-v1",
+      "source_mode": "live",
+      "kind": "specialist",
+      "weight": 1,
+      "trusted": true,
+      "summary": "SIE extraction: observed_values: 20000, 8, 32",
+      "artifact_path": null
+    },
+    {
+      "evidence_id": "SIE-OBS-002",
+      "key": "sie.classification",
+      "source": "fastino/GLiNER2.5-Decide",
+      "source_mode": "live",
+      "kind": "specialist",
+      "weight": 1,
+      "trusted": true,
+      "summary": "SIE classified THROUGHPUT_REGRESSION at 0.97 confidence",
+      "artifact_path": null
+    },
+    {
+      "evidence_id": "VERIFY-001",
+      "key": "repro.benchmark",
+      "source": "run_training_benchmark",
+      "source_mode": "live",
+      "kind": "verification",
+      "weight": 0,
+      "trusted": false,
+      "summary": "run_training_benchmark unavailable (no training command was supplied for this run)",
+      "artifact_path": null
+    },
+    {
+      "evidence_id": "TRAIN-OBS-001",
+      "key": "training.metrics",
+      "source": "inspect_training_metrics",
+      "source_mode": "live",
+      "kind": "training",
+      "weight": 0,
+      "trusted": false,
+      "summary": "inspect_training_metrics unavailable (no metrics recorded for run MSDEFORM-LIVE-001; run a benchmark first or provide runs/latest/metrics.json)",
+      "artifact_path": null
+    },
+    {
+      "evidence_id": "GPU-OBS-001",
+      "key": "gpu.telemetry",
+      "source": "collect_gpu_telemetry",
+      "source_mode": "live",
+      "kind": "gpu",
+      "weight": 0,
+      "trusted": false,
+      "summary": "collect_gpu_telemetry unavailable (nvidia-smi is not available on this host)",
+      "artifact_path": null
+    },
+    {
+      "evidence_id": "CODE-OBS-002",
+      "key": "code.git_history",
+      "source": "inspect_git_history",
+      "source_mode": "live",
+      "kind": "source",
+      "weight": 2,
+      "trusted": true,
+      "summary": "git history: 1 commits, head ce575e4b91cbc39225d4af27ebef62521480c2c3",
+      "artifact_path": null
+    },
+    {
+      "evidence_id": "HIST-OBS-001",
+      "key": "history.match",
+      "source": "historical-incident-index",
+      "source_mode": "live",
+      "kind": "history",
+      "weight": 1,
+      "trusted": true,
+      "summary": "historical matches: HIST-002 (0.31), HIST-001 (0.30), HIST-003 (0.28)",
+      "artifact_path": null
+    },
+    {
+      "evidence_id": "HIST-OBS-002",
+      "key": "history.structural",
+      "source": "historical-log-index",
+      "source_mode": "live",
+      "kind": "history",
+      "weight": 1,
+      "trusted": true,
+      "summary": "0 current template(s) compared with 3 historical run(s); best structural containment 0.00",
+      "artifact_path": null
+    },
+    {
+      "evidence_id": "TRAIN-OBS-002",
+      "key": "training.nan_scan",
+      "source": "detect_nan_inf",
+      "source_mode": "live",
+      "kind": "training",
+      "weight": 0,
+      "trusted": false,
+      "summary": "detect_nan_inf unavailable (no metrics recorded for run MSDEFORM-LIVE-001; run a benchmark first or provide runs/latest/metrics.json)",
+      "artifact_path": null
+    },
+    {
+      "evidence_id": "GPU-OBS-002",
+      "key": "gpu.profile",
+      "source": "capture_profiler_trace",
+      "source_mode": "live",
+      "kind": "gpu",
+      "weight": 0,
+      "trusted": false,
+      "summary": "capture_profiler_trace unavailable (nvidia-smi is not available on this host)",
+      "artifact_path": null
+    },
+    {
+      "evidence_id": "VERIFY-002",
+      "key": "experiment.",
+      "source": "benchmark_config_override",
+      "source_mode": "live",
+      "kind": "verification",
+      "weight": 0,
+      "trusted": false,
+      "summary": "benchmark_config_override unavailable (override key not permitted: num_levels)",
+      "artifact_path": null
+    },
+    {
+      "evidence_id": "CODE-OBS-003",
+      "key": "code.file.ms_deform_attn",
+      "source": "inspect_existing_script",
+      "source_mode": "live",
+      "kind": "source",
+      "weight": 2,
+      "trusted": true,
+      "summary": "source: csrc/ms_deform_attn.cu (113 lines)",
+      "artifact_path": null
+    }
+  ],
+  "errors": [
+    {
+      "node": "cross_agent_critique",
+      "agent": "ml_specialist",
+      "error": "model output did not match CrossCritiqueTurn: 2 validation errors for CrossCritiqueTurn\ncritique_of_others.0.stance\n  Input should be 'SUPPORTS', 'DISPUTES' or 'UNDECIDED' [type=literal_error, input_value='DISPUTE', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/literal_error\ncritique_of_others.1.stance\n  Input should be 'SUPPORTS', 'DISPUTES' or 'UNDECIDED' [type=literal_error, input_value='DISPUTE', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/literal_error; repair failed: model output did not match CrossCritiqueTurn: 2 validation errors for CrossCritiqueTurn\ncritique_of_others.0.stance\n  Input should be 'SUPPORTS', 'DISPUTES' or 'UNDECIDED' [type=literal_error, input_value='DISPUTE', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/literal_error\ncritique_of_others.1.stance\n  Input should be 'SUPPORTS', 'DISPUTES' or 'UNDECIDED' [type=literal_error, input_value='DISPUTE', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/literal_error"
+    },
+    {
+      "node": "consensus_round",
+      "error": "empty model output"
+    }
+  ],
+  "generated_at": "2026-12-02T10:15:45+00:00",
+  "artifact_path": "MSDEFORM-LIVE-001/report.json",
+  "markdown_artifact": "MSDEFORM-LIVE-001/report.md"
+}

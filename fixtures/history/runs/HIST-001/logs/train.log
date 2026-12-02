@@ -1,0 +1,10 @@
+2026-10-14T08:00:01Z INFO starting training run id=HIST-001 config=configs/train.yaml
+2026-10-14T08:00:01Z INFO resolved config batch_size=512 num_workers=0 hidden_dim=256 precision=fp32
+2026-10-14T08:00:02Z WARN dataloader worker count is 0; batch preparation is serialised
+2026-10-14T08:00:03Z INFO step 1 loss=2.57 grad_norm=1.04 step_ms=197.2 loader_wait_ms=174.0
+2026-10-14T08:00:03Z WARN dataloader wait 174.0 ms exceeded compute time 22.9 ms
+2026-10-14T08:00:04Z INFO step 2 loss=2.52 grad_norm=1.01 step_ms=196.4 loader_wait_ms=173.2
+2026-10-14T08:00:04Z WARN dataloader wait 173.2 ms exceeded compute time 22.9 ms
+2026-10-14T08:00:05Z INFO throughput summary samples_per_second=2601.4 median_step_ms=196.8
+2026-10-14T08:00:05Z WARN throughput below baseline samples_per_second=2601.4 expected=5500.0
+2026-10-14T08:00:05Z INFO run finished exit_code=0

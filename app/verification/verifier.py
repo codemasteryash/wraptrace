@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import math
+import statistics
 import subprocess
 import sys
 import time
@@ -48,7 +49,12 @@ def _finite(values: Any) -> bool:
 
 
 def _run_training(
-    ctx: RunContext, worktree: Path, name: str, max_steps: int
+    ctx: RunContext,
+    worktree: Path,
+    name: str,
+    max_steps: int,
+    *,
+    seed: int = 7,
 ) -> tuple[dict[str, Any] | None, str]:
     out_ref = f"{ctx.run_id}/{name}"
     out_path = Path(ctx.artifacts.path_for(out_ref))
@@ -61,6 +67,8 @@ def _run_training(
         "configs/train.yaml",
         "--max-steps",
         str(max(1, max_steps)),
+        "--seed",
+        str(seed),
         "--out",
         str(out_path),
     ]
@@ -88,26 +96,130 @@ def _run_training(
     return metrics, ""
 
 
-def _patched_metrics(
+_SCALAR_TRIAL_KEYS = (
+    "samples_per_second",
+    "median_step_time_ms",
+    "dataloader_wait_ms",
+    "compute_ms",
+    "peak_vram_mb",
+    "val_loss",
+    "val_accuracy",
+)
+
+
+def _numeric(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _trial_summary(trials: list[dict[str, Any]], key: str) -> dict[str, Any] | None:
+    """Median and spread for one trial metric, ignoring missing values."""
+    values = [number for trial in trials if (number := _numeric(trial.get(key))) is not None]
+    if not values:
+        return None
+    median = statistics.median(values)
+    stdev = statistics.pstdev(values) if len(values) > 1 else 0.0
+    spread = max(values) - min(values)
+    return {
+        "count": len(values),
+        "values": values,
+        "median": round(median, 4),
+        "mean": round(statistics.fmean(values), 4),
+        "stdev": round(stdev, 4),
+        "min": round(min(values), 4),
+        "max": round(max(values), 4),
+        "spread": round(spread, 4),
+        "spread_pct": round((spread / median) * 100.0, 2) if median else 0.0,
+        "stdev_pct": round((stdev / median) * 100.0, 2) if median else 0.0,
+    }
+
+
+def _aggregate_trials(trials: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Collapse repeated trials into one deterministic metrics object.
+
+    Lists (loss and gradient traces) come from the first trial so the
+    correctness check still sees a real finite trace. Scalars are medians, which
+    keeps a single slow or fast trial from deciding the verdict.
+    """
+    if not trials:
+        return None
+    aggregate = dict(trials[0])
+    for key in _SCALAR_TRIAL_KEYS:
+        summary = _trial_summary(trials, key)
+        if summary is not None:
+            aggregate[key] = summary["median"]
+    aggregate["_trial_count"] = len(trials)
+    aggregate["_trial_samples_per_second"] = [
+        number for trial in trials if (number := _numeric(trial.get("samples_per_second"))) is not None
+    ]
+    return aggregate
+
+
+def _patched_trials(
     ctx: RunContext, worktree: Path
-) -> tuple[dict[str, Any] | None, LayerMode, str, str | None]:
-    """Return (metrics, provenance, detail, artifact_path)."""
+) -> tuple[list[dict[str, Any]] | None, LayerMode, str, str | None]:
+    """Return (trials, provenance, detail, artifact_path).
+
+    A live verification runs one warm-up and then ``performance_repeats``
+    measured trials. Fixture mode replays the one recorded metric set the same
+    number of times; that keeps the shape identical without pretending a
+    recording contains independent runs.
+    """
+    repeats = max(1, ctx.settings.performance_repeats)
     if ctx.modes.tools is LayerMode.FIXTURE:
         path = ctx.settings.fixture_root / "runs" / ctx.run_id / "verify.json"
         payload = _load_json(path)
         if payload is None:
             return None, LayerMode.FIXTURE, f"missing verification fixture: {path}", None
-        return payload, LayerMode.FIXTURE, "verification metrics replayed from fixture", str(path)
+        return (
+            [dict(payload) for _ in range(repeats)],
+            LayerMode.FIXTURE,
+            f"verification metrics replayed from fixture ({repeats} trial(s); identical recording)",
+            str(path),
+        )
 
-    metrics, error = _run_training(ctx, worktree, "verify_metrics.json", ctx.settings.max_benchmark_steps)
-    if metrics is None:
-        return None, LayerMode.LIVE, error, None
-    return (
-        metrics,
-        LayerMode.LIVE,
-        "verification metrics measured from the patched worktree",
-        f"{ctx.run_id}/verify_metrics.json",
+    warmup_steps = max(0, ctx.settings.performance_warmup_steps)
+    if warmup_steps:
+        warmup, error = _run_training(
+            ctx,
+            worktree,
+            "verify_warmup.json",
+            warmup_steps,
+            seed=7,
+        )
+        if warmup is None:
+            return None, LayerMode.LIVE, f"warm-up failed: {error}", None
+
+    trials: list[dict[str, Any]] = []
+    for index in range(repeats):
+        metrics, error = _run_training(
+            ctx,
+            worktree,
+            f"verify_trial_{index + 1}.json",
+            ctx.settings.max_benchmark_steps,
+            seed=7,
+        )
+        if metrics is None:
+            return None, LayerMode.LIVE, f"trial {index + 1} failed: {error}", None
+        trials.append(metrics)
+
+    detail = (
+        f"{len(trials)} measured trial(s) after "
+        f"{warmup_steps} warm-up step(s)"
     )
+    return trials, LayerMode.LIVE, detail, f"{ctx.run_id}/verify_trial_1.json"
+
+
+def _patched_metrics(
+    ctx: RunContext, worktree: Path
+) -> tuple[dict[str, Any] | None, LayerMode, str, str | None]:
+    """Return (aggregate metrics, provenance, detail, artifact_path)."""
+    trials, mode, detail, artifact = _patched_trials(ctx, worktree)
+    if trials is None:
+        return None, mode, detail, artifact
+    return _aggregate_trials(trials), mode, detail, artifact
 
 
 def build_gate(ctx: RunContext, worktree: Path) -> GateResult:
@@ -152,9 +264,16 @@ def build_gate(ctx: RunContext, worktree: Path) -> GateResult:
 
 
 def correctness_gate(
-    ctx: RunContext, worktree: Path, baseline: dict[str, Any] | None
+    ctx: RunContext,
+    worktree: Path,
+    baseline: dict[str, Any] | None,
+    *,
+    precomputed: tuple[dict[str, Any] | None, LayerMode, str, str | None] | None = None,
 ) -> tuple[GateResult, dict[str, Any] | None]:
-    patched, mode, detail, artifact = _patched_metrics(ctx, worktree)
+    if precomputed is None:
+        patched, mode, detail, artifact = _patched_metrics(ctx, worktree)
+    else:
+        patched, mode, detail, artifact = precomputed
     if patched is None:
         return (
             GateResult(
@@ -269,8 +388,12 @@ def performance_gate(
     baseline: dict[str, Any] | None,
     current: dict[str, Any] | None,
     mode: LayerMode,
+    *,
+    patched_trials: list[dict[str, Any]] | None = None,
 ) -> GateResult:
-    if patched is None or baseline is None or current is None:
+    trials = patched_trials if patched_trials is not None else ([patched] if patched else [])
+    throughput = _trial_summary(trials, "samples_per_second")
+    if not trials or throughput is None or baseline is None or current is None:
         return GateResult(
             gate="performance",
             passed=False,
@@ -278,11 +401,9 @@ def performance_gate(
             source_mode=mode.value,
         )
 
-    patched_sps = _positive_float(patched.get("samples_per_second"))
     baseline_sps = _positive_float(baseline.get("samples_per_second"))
     current_sps = _positive_float(current.get("samples_per_second"))
-
-    if patched_sps is None or baseline_sps is None or current_sps is None:
+    if baseline_sps is None or current_sps is None:
         return GateResult(
             gate="performance",
             passed=False,
@@ -290,20 +411,43 @@ def performance_gate(
             source_mode=mode.value,
         )
 
+    patched_sps = float(throughput["median"])
     improvement = patched_sps / current_sps - 1.0
-    noise_band = max(ctx.settings.performance_min_improvement, 0.02)
+    configured_band = max(ctx.settings.performance_min_improvement, 0.02)
+    # Do not claim a win that is smaller than the spread the trial set itself
+    # exhibited. The observed spread can widen the band; it can never narrow it.
+    trial_band = min(0.25, float(throughput["spread_pct"]) / 100.0)
+    noise_band = max(configured_band, trial_band)
     not_regressed = patched_sps >= baseline_sps * (1.0 - 0.02)
     improved = improvement >= noise_band
-
     noisy = not_regressed and 0.0 < improvement < noise_band
+
+    vram = _trial_summary(trials, "peak_vram_mb")
+    baseline_vram = _positive_float(baseline.get("peak_vram_mb"))
+    if baseline_vram is None:
+        baseline_vram = _positive_float(current.get("peak_vram_mb"))
+    vram_delta_pct: float | None = None
+    vram_ok = True
+    if vram is not None and baseline_vram is not None:
+        patched_vram = float(vram["median"])
+        vram_delta_pct = round((patched_vram / baseline_vram - 1.0) * 100.0, 2)
+        vram_ok = patched_vram <= baseline_vram * (
+            1.0 + ctx.settings.quality_regression_tolerance
+        )
 
     return GateResult(
         gate="performance",
-        passed=bool(not_regressed and improved),
+        passed=bool(not_regressed and improved and vram_ok),
         detail=(
-            f"patched {patched_sps:.2f} samples/s vs current {current_sps:.2f} "
-            f"(+{improvement * 100:.1f}%) and baseline {baseline_sps:.2f}; "
+            f"patched median {patched_sps:.2f} samples/s over {throughput['count']} trial(s) "
+            f"vs current {current_sps:.2f} (+{improvement * 100:.1f}%) and baseline "
+            f"{baseline_sps:.2f}; spread {throughput['spread_pct']:.1f}%, "
             f"noise band {noise_band * 100:.1f}%"
+            + (
+                f"; peak VRAM {vram['median']:.0f} MB vs {baseline_vram:.0f} MB"
+                if vram is not None and baseline_vram is not None
+                else "; peak VRAM not reported"
+            )
         ),
         source_mode=mode.value,
         metrics={
@@ -312,7 +456,15 @@ def performance_gate(
             "baseline_samples_per_second": baseline_sps,
             "improvement_pct": round(improvement * 100, 2),
             "noise_band_pct": round(noise_band * 100, 2),
+            "configured_noise_band_pct": round(configured_band * 100, 2),
             "noisy": noisy,
+            "trial_count": throughput["count"],
+            "trial_samples_per_second": throughput["values"],
+            "spread_pct": throughput["spread_pct"],
+            "stdev_pct": throughput["stdev_pct"],
+            "peak_vram_mb": vram["median"] if vram else None,
+            "vram_delta_pct": vram_delta_pct,
+            "vram_ok": vram_ok,
         },
     )
 
@@ -380,10 +532,23 @@ def run_verification(
     current = (state.get("reproduction_result") or {}).get("metrics")
 
     build = build_gate(ctx, worktree)
-    correctness, patched = correctness_gate(ctx, worktree, baseline)
-    mode = LayerMode(correctness.source_mode)
+    trials, mode, detail, trial_artifact = _patched_trials(ctx, worktree)
+    patched = _aggregate_trials(trials) if trials else None
+    correctness, patched = correctness_gate(
+        ctx,
+        worktree,
+        baseline,
+        precomputed=(patched, mode, detail, trial_artifact),
+    )
     quality = quality_gate(ctx, patched, baseline, mode)
-    performance = performance_gate(ctx, patched, baseline, current, mode)
+    performance = performance_gate(
+        ctx,
+        patched,
+        baseline,
+        current,
+        mode,
+        patched_trials=trials,
+    )
 
     gates = [build, correctness, quality, performance]
     verdict, blocked = decide(gates)
@@ -424,4 +589,7 @@ __all__ = [
     "quality_gate",
     "performance_gate",
     "decide",
+    "_aggregate_trials",
+    "_patched_trials",
+    "_trial_summary",
 ]

@@ -41,7 +41,7 @@ venv\Scripts\python.exe scripts\run_demo.py --no-approval
 ```
 
 Expected result: `status: inconclusive`, `verdict: INCONCLUSIVE`, consensus
-`QUALIFIED_CONSENSUS`, 20 evidence items, and four passing gates whose
+`QUALIFIED_CONSENSUS`, 26 evidence items, and four passing gates whose
 `source_mode` is `fixture` for the measured gates.
 
 Run the same graph with live engineering tools:
@@ -80,19 +80,21 @@ event stream; there is no client build step.
 | `POST` | `/api/runs` | Start a run (202) |
 | `GET` | `/api/runs` | List runs known to this process |
 | `GET` | `/api/runs/{id}` | Session snapshot |
-| `GET` | `/api/runs/{id}/report` | Final report from artifacts |
+| `GET` | `/api/runs/{id}/report` | Final JSON report from artifacts |
+| `GET` | `/api/runs/{id}/report.md` | Evidence-linked Markdown report |
+| `GET` | `/api/runs/{id}/artifacts/{path}` | File under the run's artifact directory |
 | `GET` | `/api/runs/{id}/events` | SSE timeline |
 | `POST` | `/api/runs/{id}/approval` | Approve or reject the patch |
 
 Run sessions are in-process. A finished run's report is also written to
-`artifacts/<run_id>/report.json`; an interrupted run cannot be resumed after a
-process restart.
+`artifacts/<run_id>/report.json` and `artifacts/<run_id>/report.md`; an
+interrupted run cannot be resumed after a process restart.
 
 ## How a run works
 
 ```text
 intake → preprocess/redact → SIE extract → SIE classify → route
-      → history, reproduction, GPU, training, source diagnostics (fan-out)
+      → history, reproduction, GPU, training, source, log diagnostics (fan-out)
       → debate subgraph
             round 1: three specialists with their own read-only tools
             round 2: cross-agent critique, then each specialist answers the
@@ -104,6 +106,13 @@ intake → preprocess/redact → SIE extract → SIE classify → route
       → recommend → patch author → approval gate
       → apply in an isolated git worktree → four verification gates → report
 ```
+
+The log diagnostic fetches the current run's log directory, segments bursts,
+collapses repeated templates, marks novel versus recurring groups, extracts
+per-group facts with SIE (with a deterministic local fallback), and compares the
+templates against a persistent historical incident index. The branch is additive:
+the original five diagnostics and the debate structure are unchanged. See
+[`docs/LOG_INTELLIGENCE.md`](docs/LOG_INTELLIGENCE.md) for the contracts.
 
 The main graph is in `app/graph/builder.py`; the debate subgraph is in
 `app/nodes/debate/graph.py`.
@@ -154,6 +163,14 @@ support floor into a patch request. That rule is enforced in code
 4. **performance** — patched throughput improves beyond the noise band and does
    not fall below the baseline.
 
+The patched tree is measured with one warm-up run followed by
+`performance_repeats` trials (default 3). Throughput is the median of the trials;
+the gate reports the observed spread and widens the noise band to at least that
+spread, capped at 25%, so a win smaller than the run-to-run variation cannot be
+declared. Peak VRAM is compared against the baseline when the workload reports
+it. Fixture mode replays one recorded metric set the same number of times and is
+still blocked from producing `PASS`.
+
 The verdict matrix is deterministic:
 
 - any failed mandatory gate → `REJECT`;
@@ -181,6 +198,12 @@ fix:
 The retry context carries the category, the failed gate rows, the failure
 evidence IDs, the previous patch, and a category-specific repair instruction.
 The repair budget is bounded by `MAX_REPAIR_ATTEMPTS`.
+
+Before `git apply` runs, the patch is checked against `PatchPolicy` (existing
+files only; no create, delete, or rename). A failing `git apply --check` gets one
+deterministic `--recount` repair, which recomputes hunk counts from the diff body.
+If that also fails, the patch is rejected and the attempts are recorded as
+evidence. A patch is never guessed into place.
 
 ### Toolforge: build, sandbox, register, execute
 
@@ -340,12 +363,14 @@ venv\Scripts\python.exe -m mypy
 ```
 
 The suite covers reducers, ledger arithmetic, path/command/patch policy,
-redaction, the verifier matrix and failure categories, the HTTP approval flow,
-diagram conformance against the compiled graphs, the branches the demo does not
-take, critique/response grounding, the Toolforge subgraph, the real MCP client
-and server, manifest/metrics/event-log artifacts, and an end-to-end parity test
-that runs the same incident with fixture tools and live tools and asserts that
-only provenance and the verdict differ.
+redaction, log normalisation/segmentation/grouping, historical retrieval and
+novelty, patch recount repair, repeated-trial performance statistics, the
+verifier matrix and failure categories, the HTTP approval flow, diagram
+conformance against the compiled graphs, the branches the demo does not take,
+critique/response grounding, the Toolforge subgraph, the real MCP client and
+server, manifest/metrics/event-log artifacts, and an end-to-end parity test that
+runs the same incident with fixture tools and live tools and asserts that only
+provenance and the verdict differ.
 
 The `slow` marker covers the two end-to-end runs. Everything else is fast.
 
@@ -357,9 +382,11 @@ app/
   config/         settings and the single mode-resolution function
   evidence/       artifact store and weighted evidence ledger
   graph/          state schema, runtime context, main graph builder
+  logs/           bounded log fetch, bursts, templates, historical index
   mcp/            real stdio client and read-only repository server
   models/         ports, schemas, live and fixture SIE/LLM implementations
-  nodes/          intake through report, plus the debate subgraph
+  nodes/          intake through report, log intelligence, debate subgraph
+  reporting/      evidence-linked Markdown report renderer
   toolforge/      expression schema, compiler, sandbox, and build subgraph
   tools/          policy, registry, git/GPU/training tools
   verification/   deterministic gates, failure categories, verdict matrix
@@ -368,14 +395,18 @@ fixtures/
   repo_src/       the two-commit demo repository's tracked sources
   repo/           the built demo repository (generated, with git history)
   incidents/      demo incident payload
+  logs/           current-run multi-file log corpus for WT-001
+  history/        historical incident corpus and per-run log directories
   runs/           recorded tool measurements
   sie/, llm/      recorded SIE responses and model turns
 scripts/
   bootstrap_demo.py       rebuild the demo repository history
   make_demo_fixtures.py   regenerate recordings and measured metrics
   run_demo.py             end-to-end CLI runner
+  draw_graph.py           checked topology in, PNG out
 docs/
   PLAN.md                 architecture and build plan
+  LOG_INTELLIGENCE.md     log/history contracts and upgrade record
   reference/              source blueprints
 ```
 
@@ -385,7 +416,17 @@ docs/
   pure numeric expression tool over already-recorded state. Repository reads,
   shell execution, and file writes remain in-process tools under policy.
 - **The bundled MCP server is read-only.** It exposes repository reads over
-  stdio. It intentionally has no write path and no credential.
+  stdio. It intentionally has no write path and no credential. Log intelligence
+  is fetched by the run itself, not through MCP.
+- **Log input is a bounded local directory.** The fetcher reads `.log`, `.txt`,
+  `.out`, `.err`, and `.jsonl` under approved roots with byte/file caps. There is
+  no object-store, syslog, or streaming ingestion path.
+- **The historical index is SQLite, not a vector database.** It is sized for a
+  demo corpus and uses exact embedding scans plus deterministic structural and
+  metric scoring; it is not an approximate-nearest-neighbour service.
+- **Fixture log extraction falls back locally.** SIE extraction is attempted
+  first; a fixture miss produces a deterministic local classification stamped
+  `local`, never a fabricated model response.
 - **No live fixture capture.** Fixtures are curated and measured, not recorded
   from a live SIE/frontier account.
 - **In-process run manager.** Completed runs persist as artifacts; active runs

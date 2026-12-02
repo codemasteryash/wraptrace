@@ -148,6 +148,7 @@ def test_route_fans_out_to_all_diagnostics_or_hands_off() -> None:
         "gpu_diagnostics",
         "training_diagnostics",
         "source_inspection",
+        "analyze_logs",
     ]
 
     assert after_route({"routing_decision": {"human_review": True}}) == ["human_review"]

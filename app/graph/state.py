@@ -48,6 +48,25 @@ def merge_by_id(
     return list(merged.values())
 
 
+def merge_by_incident(
+    left: list[dict[str, Any]] | None, right: list[dict[str, Any]] | None
+) -> list[dict[str, Any]]:
+    """Merge historical views keyed by incident.
+
+    The retrieval branch and the log branch run in parallel and both contribute a
+    view of the same historical incident. Merging on the incident ID keeps one
+    entry and unions the fields instead of failing the superstep or dropping one
+    branch's observations.
+    """
+    merged: dict[str, dict[str, Any]] = {}
+    for item in [*(left or []), *(right or [])]:
+        key = str(item.get("incident_id", ""))
+        if not key:
+            continue
+        merged[key] = {**merged.get(key, {}), **item}
+    return list(merged.values())
+
+
 def merge_opinions(
     left: list[dict[str, Any]] | None, right: list[dict[str, Any]] | None
 ) -> list[dict[str, Any]]:
@@ -101,6 +120,29 @@ class WarpTraceState(TypedDict, total=False):
     code_context: dict[str, Any]
     suspect_commits: list[dict[str, Any]]
 
+    # --- Log intelligence (append-only extension) ------------------------
+    log_dir: str | None
+    historical_log_dir: str | None
+    current_run_log_files: list[dict[str, Any]]
+    historical_run_log_files: list[dict[str, Any]]
+    log_bursts: list[dict[str, Any]]
+    burst_metadata: dict[str, Any]
+    log_fetch_errors: Annotated[list[dict[str, Any]], append]
+    log_groups: list[dict[str, Any]]
+    group_statistics: dict[str, Any]
+    novel_log_groups: list[dict[str, Any]]
+    recurring_log_groups: list[dict[str, Any]]
+    group_template_hashes: list[str]
+    log_group_extractions: list[dict[str, Any]]
+    log_artifacts: dict[str, Any]
+
+    # --- Historical incident intelligence (append-only extension) ---------
+    historical_run_matches: list[dict[str, Any]]
+    historical_log_groups: Annotated[list[dict[str, Any]], merge_by_incident]
+    historical_metric_comparison: dict[str, Any]
+    historical_verified_fixes: list[dict[str, Any]]
+    historical_retrieval_scores: dict[str, Any]
+
     # --- N11 debate ------------------------------------------------------
     active_role: str | None
     opinions: Annotated[list[dict[str, Any]], merge_opinions]
@@ -124,6 +166,7 @@ class WarpTraceState(TypedDict, total=False):
     repair_decision: str
     candidate_patch: dict[str, Any] | None
     patch_rationale: str | None
+    patch_validation: dict[str, Any]
     approval_status: str | None
     approval_request: dict[str, Any] | None
     worktree_id: str | None

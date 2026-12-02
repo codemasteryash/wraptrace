@@ -39,6 +39,7 @@ def patch_proposal(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[
         return {
             "candidate_patch": None,
             "repair_decision": "NEEDS_HUMAN",
+            "patch_validation": {"status": "rejected", "reason": str(exc), "attempts": []},
             "errors": [{"node": "patch_proposal", "error": str(exc)}],
             "current_node": "patch_proposal",
         }
@@ -48,6 +49,7 @@ def patch_proposal(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[
         return {
             "candidate_patch": None,
             "repair_decision": "RECOMMEND_ONLY",
+            "patch_validation": {"status": "empty", "reason": "model returned an empty diff", "attempts": []},
             "current_node": "patch_proposal",
         }
 
@@ -58,6 +60,7 @@ def patch_proposal(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[
         return {
             "candidate_patch": None,
             "repair_decision": "NEEDS_HUMAN",
+            "patch_validation": {"status": "rejected", "reason": str(exc), "attempts": []},
             "errors": [{"node": "patch_proposal", "error": str(exc)}],
             "current_node": "patch_proposal",
         }
@@ -69,6 +72,7 @@ def patch_proposal(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[
         return {
             "candidate_patch": None,
             "repair_decision": "NEEDS_HUMAN",
+            "patch_validation": {"status": "rejected", "reason": message, "attempts": []},
             "errors": [{"node": "patch_proposal", "error": message}],
             "current_node": "patch_proposal",
         }
@@ -90,6 +94,12 @@ def patch_proposal(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[
     return {
         "candidate_patch": proposal.model_dump(),
         "patch_rationale": turn.rationale,
+        "patch_validation": {
+            "status": "policy-passed",
+            "files": touched,
+            "checks": ["existing-files-only", "no-create", "no-delete", "no-rename"],
+            "attempts": [],
+        },
         "current_node": "patch_proposal",
     }
 

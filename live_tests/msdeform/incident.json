@@ -1,0 +1,6 @@
+{
+  "incident_id": "MSDEFORM-LIVE-001",
+  "repo_root": "live_tests/msdeform/repo",
+  "existing_script_paths": ["csrc/ms_deform_attn.cu"],
+  "text": "Self-written CUDA multi-scale deformable attention forward pass in csrc/ms_deform_attn.cu is both incorrect and slow. Output does not match the PyTorch reference even for num_levels=1 and num_points=1, and the error grows as num_points increases. Throughput is roughly five times below the reference on an A100 at num_queries=20000, num_heads=8, head_dim=32, num_levels=4, num_points=4. The kernel was written from scratch rather than derived from mmcv. This is a standalone kernel: there are no training metrics, no profiler trace and no log capture, and the repository has no build system because the caller compiles the file into its extension module. The file must keep its existing path and the exported solve() signature."
+}

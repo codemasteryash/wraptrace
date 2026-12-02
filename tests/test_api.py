@@ -83,6 +83,8 @@ def test_unknown_run_is_404(settings_factory, tmp_path: Path) -> None:
 
     assert client.get("/api/runs/NOPE").status_code == 404
     assert client.get("/api/runs/NOPE/report").status_code == 404
+    assert client.get("/api/runs/NOPE/report.md").status_code == 404
+    assert client.get("/api/runs/NOPE/artifacts/report.json").status_code == 404
     assert client.get("/api/runs/NOPE/events").status_code == 404
 
 
@@ -140,6 +142,18 @@ def test_run_pauses_for_approval_then_completes(settings_factory, tmp_path: Path
     assert report["patch"]["approval"] == "APPROVED"
     assert (tmp_path / "artifacts" / "WT-001" / "report.json").is_file()
     assert (tmp_path / "artifacts" / "WT-001" / "session.json").is_file()
+
+    markdown = client.get("/api/runs/WT-001/report.md")
+    assert markdown.status_code == 200
+    assert "text/markdown" in markdown.headers["content-type"]
+    assert "# WarpTrace incident report — WT-001" in markdown.text
+    assert "## Log intelligence" in markdown.text
+    assert "## Evidence index" in markdown.text
+
+    artifact = client.get("/api/runs/WT-001/artifacts/log_analysis.json")
+    assert artifact.status_code == 200
+    assert artifact.json()["group_statistics"]["group_count"] > 0
+    assert client.get("/api/runs/WT-001/artifacts/missing.json").status_code == 404
 
     listing = client.get("/api/runs").json()["runs"]
     assert any(run["run_id"] == "WT-001" for run in listing)

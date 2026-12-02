@@ -42,6 +42,14 @@ EXTRACTION_INSTRUCTION = (
     "and expected values, and the time window. Do not infer facts that are absent."
 )
 
+GROUP_LABELS = ["component", "failure_mode", "symptom", "metric", "value"]
+
+GROUP_EXTRACTION_INSTRUCTION = (
+    "Extract the engineering facts carried by this repeated log template: the "
+    "affected component, the failure mode, the symptom, and any metric or value "
+    "named in the samples. Do not invent facts that are absent."
+)
+
 
 def classification_request(settings: Settings, run_id: str, text: str) -> dict[str, Any]:
     return {
@@ -61,9 +69,29 @@ def extraction_request(settings: Settings, run_id: str, text: str) -> dict[str, 
     }
 
 
+def group_extraction_request(settings: Settings, groups: list[dict[str, Any]]) -> dict[str, Any]:
+    """One SIE extraction request for a bounded set of log groups."""
+    items = []
+    for group in groups:
+        samples = "\n".join(str(line) for line in group.get("sample", [])[:2])
+        text = f"LEVEL {group.get('level', 'INFO')}\nTEMPLATE {group.get('template', '')}"
+        if samples:
+            text = f"{text}\nSAMPLES\n{samples}"
+        items.append({"id": str(group.get("group_id", "")), "text": text})
+    return {
+        "model": settings.sie_model_extractor,
+        "items": items,
+        "labels": GROUP_LABELS,
+        "instruction": GROUP_EXTRACTION_INSTRUCTION,
+    }
+
+
 __all__ = [
     "INCIDENT_LABELS",
     "ENTITY_LABELS",
+    "GROUP_LABELS",
+    "GROUP_EXTRACTION_INSTRUCTION",
     "classification_request",
     "extraction_request",
+    "group_extraction_request",
 ]

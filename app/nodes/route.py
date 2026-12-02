@@ -43,14 +43,16 @@ def after_route(state: WarpTraceState) -> list[str]:
     routing = state.get("routing_decision") or {}
     if routing.get("human_review"):
         return ["human_review"]
-    # All five are always triggered. Each node no-ops when its branch was not
-    # selected, which keeps the static join below safe.
+    # All six are always triggered. Each node no-ops when its branch was not
+    # selected, which keeps the static join below safe. `analyze_logs` is an
+    # append-only sixth branch; the original five edges are unchanged.
     return [
         "retrieve_history",
         "reproduce_incident",
         "gpu_diagnostics",
         "training_diagnostics",
         "source_inspection",
+        "analyze_logs",
     ]
 
 

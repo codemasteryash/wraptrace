@@ -3,6 +3,12 @@
 The report is deterministic. The model's contribution was the debate and the
 patch; the verdict, the gate table and the evidence index are rendered from state
 so they cannot drift from what actually happened.
+
+Two representations are written:
+
+* ``report.json`` — the machine contract, unchanged in shape and extended with
+  ``log_intelligence`` and ``historical_intelligence`` sections;
+* ``report.md`` — an evidence-linked narrative for humans.
 """
 
 from __future__ import annotations
@@ -14,6 +20,8 @@ from langgraph.runtime import Runtime
 
 from app.graph.context import RunContext
 from app.graph.state import WarpTraceState
+from app.logs.index import HistoricalIndex
+from app.reporting.markdown import render_markdown
 
 
 def _run_status(state: WarpTraceState) -> str:
@@ -34,11 +42,82 @@ def _run_status(state: WarpTraceState) -> str:
     return "completed"
 
 
+def _current_metrics(state: WarpTraceState) -> dict[str, Any]:
+    metrics = (state.get("reproduction_result") or {}).get("metrics") or {}
+    result: dict[str, Any] = {}
+    for key in ("samples_per_second", "peak_vram_mb", "val_loss", "val_accuracy"):
+        value = metrics.get(key)
+        if isinstance(value, int | float):
+            result[key] = float(value)
+    loss = metrics.get("loss")
+    if isinstance(loss, list) and loss and isinstance(loss[-1], int | float):
+        result["final_loss"] = float(loss[-1])
+    return result
+
+
+def _record_verified_fix(ctx: RunContext, state: WarpTraceState) -> dict[str, Any] | None:
+    verification = state.get("verification_result") or {}
+    if verification.get("status") != "PASS" or not state.get("applied_patch_ref"):
+        return None
+
+    plan = state.get("consensus_plan") or {}
+    patch = state.get("candidate_patch") or {}
+    decision = state.get("specialist_decision") or {}
+    fields = state.get("extracted_fields") or {}
+    incident_text = state.get("incident_text_sanitized") or state.get("incident_text") or ""
+    fix = str(patch.get("diff") or "")
+    if not fix:
+        recommendations = state.get("recommendations") or []
+        fix = "\n".join(str(item.get("finding", "")) for item in recommendations)
+    if not fix.strip():
+        return None
+
+    index = HistoricalIndex(
+        ctx.settings.history_index_db,
+        ctx.settings.fixture_root / "history" / "incidents.json",
+        ctx.settings.historical_logs_root,
+    )
+    try:
+        vector = ctx.sie.encode(
+            ctx.settings.sie_model_embedding,
+            [{"id": ctx.run_id, "text": incident_text}],
+        )[0]
+        recorded = index.record_verified_fix(
+            incident_id=ctx.run_id,
+            title=f"{decision.get('incident_type', 'INCIDENT')}: {plan.get('agreed_diagnosis') or ctx.run_id}",
+            summary=plan.get("agreed_diagnosis") or "verified repair recorded from a completed run",
+            root_cause=plan.get("agreed_diagnosis") or "",
+            fix=fix,
+            metrics=_current_metrics(state),
+            tags=[
+                str(decision.get("incident_type", "")),
+                *[str(value) for value in (fields.get("components") or [])],
+                *[str(value) for value in (fields.get("config_keys") or [])],
+            ],
+            groups=state.get("log_groups") or [],
+            vector=vector,
+            embedding_model=ctx.settings.sie_model_embedding,
+        )
+    except Exception as exc:  # noqa: BLE001 - write-back must not break reporting
+        ctx.emit("final_report", f"verified-fix write-back failed: {type(exc).__name__}")
+        return {"recorded": False, "error": str(exc)}
+
+    if recorded:
+        ctx.emit("final_report", "verified fix recorded in the historical index", run_id=ctx.run_id)
+    return {"recorded": bool(recorded)}
+
+
 def final_report(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any]:
     ctx = runtime.context
     plan = state.get("consensus_plan") or {}
     verification = state.get("verification_result") or {}
     patch = state.get("candidate_patch") or {}
+    decision = state.get("specialist_decision") or {}
+    log_stats = state.get("group_statistics") or {}
+    log_groups = state.get("log_groups") or []
+    historical = state.get("historical_matches") or []
+
+    writeback = _record_verified_fix(ctx, state)
     evidence = ctx.ledger.all()
 
     claims = []
@@ -60,6 +139,37 @@ def final_report(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[st
                 "supported": True,
             }
         )
+    if log_stats.get("provided"):
+        claims.append(
+            {
+                "claim": (
+                    f"{log_stats.get('group_count', 0)} log template group(s): "
+                    f"{log_stats.get('novel_group_count', 0)} novel, "
+                    f"{log_stats.get('recurring_group_count', 0)} recurring"
+                ),
+                "evidence_ids": [
+                    item["evidence_id"]
+                    for item in evidence
+                    if item.get("key") in {"log.groups", "log.history"}
+                ],
+                "supported": bool(log_groups),
+            }
+        )
+    if historical:
+        claims.append(
+            {
+                "claim": (
+                    "historical precedent: "
+                    + ", ".join(str(item.get("incident_id")) for item in historical[:3])
+                ),
+                "evidence_ids": [
+                    item["evidence_id"]
+                    for item in evidence
+                    if item.get("key") == "history.match"
+                ],
+                "supported": True,
+            }
+        )
 
     metrics = {
         "metrics": ctx.metrics.snapshot(),
@@ -67,6 +177,7 @@ def final_report(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[st
     }
     metrics_artifact = ctx.artifacts.write_json(ctx.run_id, "metrics.json", metrics)
 
+    log_artifact = (state.get("log_artifacts") or {}).get("analysis")
     report = {
         "run_id": ctx.run_id,
         "run_mode": ctx.modes.run_mode,
@@ -77,9 +188,9 @@ def final_report(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[st
             "repository": state.get("repo_root"),
             "base_sha": state.get("base_sha"),
             "target_sha": state.get("target_sha"),
-            "type": (state.get("specialist_decision") or {}).get("incident_type"),
-            "severity": (state.get("specialist_decision") or {}).get("severity"),
-            "confidence": (state.get("specialist_decision") or {}).get("confidence"),
+            "type": decision.get("incident_type"),
+            "severity": decision.get("severity"),
+            "confidence": decision.get("confidence"),
         },
         "diagnosis": {
             "consensus_status": plan.get("status"),
@@ -96,14 +207,38 @@ def final_report(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[st
             for hypothesis in opinion.get("hypotheses", [])
         ],
         "experiments": state.get("investigation_experiments", []),
+        "log_intelligence": {
+            "provided": bool(log_stats.get("provided")),
+            "files": state.get("current_run_log_files", []),
+            "burst_metadata": state.get("burst_metadata", {}),
+            "group_statistics": log_stats,
+            "groups": log_groups[:25],
+            "novel_groups": state.get("novel_log_groups", [])[:10],
+            "recurring_groups": state.get("recurring_log_groups", [])[:10],
+            "extractions": state.get("log_group_extractions", []),
+            "historical_log_groups": state.get("historical_log_groups", [])[:10],
+            "artifacts": state.get("log_artifacts", {}),
+            "artifact": log_artifact,
+            "errors": state.get("log_fetch_errors", []),
+        },
+        "historical_intelligence": {
+            "matches": historical,
+            "structural": state.get("historical_log_groups", []),
+            "metric_comparison": state.get("historical_metric_comparison", {}),
+            "verified_fixes": state.get("historical_verified_fixes", []),
+            "retrieval_scores": state.get("historical_retrieval_scores", {}),
+            "writeback": writeback,
+        },
         "patch": {
             "proposed": bool(patch.get("diff")),
             "changed_existing_files": patch.get("changed_existing_files", []),
             "rationale": state.get("patch_rationale"),
+            "diff": patch.get("diff", ""),
             "applied": bool(state.get("applied_patch_ref")),
             "worktree": state.get("worktree_id"),
             "diff_artifact": state.get("applied_patch_ref"),
             "approval": state.get("approval_status"),
+            "validation": state.get("patch_validation", {}),
         },
         "verification": verification,
         "recommendations": state.get("recommendations", []),
@@ -130,12 +265,19 @@ def final_report(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[st
 
     artifact = ctx.artifacts.write_json(ctx.run_id, "report.json", report)
     report["artifact_path"] = artifact
+    markdown = render_markdown(report)
+    markdown_artifact = ctx.artifacts.write_text(ctx.run_id, "report.md", markdown)
+    report["markdown_artifact"] = markdown_artifact
+    # Re-write so the JSON on disk also points at its Markdown sibling.
+    artifact = ctx.artifacts.write_json(ctx.run_id, "report.json", report)
+    report["artifact_path"] = artifact
 
     ctx.emit(
         "final_report",
         f"report complete: {report['status']} ({report['run_mode']} mode)",
         status=report["status"],
         artifact=artifact,
+        markdown=markdown_artifact,
     )
     return {
         "final_report": report,

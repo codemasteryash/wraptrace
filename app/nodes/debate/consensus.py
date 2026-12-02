@@ -14,6 +14,7 @@ from langgraph.runtime import Runtime
 
 from app.graph.context import RunContext
 from app.graph.state import WarpTraceState
+from app.logs.intelligence import enrich_historical_intelligence
 from app.models.errors import BudgetExhausted
 from app.models.schemas import ConsensusPlan, ToolProposal
 from app.nodes.common import call_tool, record_tool_result
@@ -23,12 +24,23 @@ from app.nodes.debate.turns import ConsensusTurn
 from app.prompts import CONSENSUS_SYSTEM, consensus_user
 
 _ALLOWED_EXPERIMENTS = {"benchmark_config_override"}
+_EMPTY_RETRY_NOTE = (
+    "Your previous reply was empty. Reply with exactly one JSON object that "
+    "matches the requested schema and no other text."
+)
+
+
+def _consensus_text(model: Any, system: str, user: str) -> str | None:
+    response = model.invoke([SystemMessage(content=system), HumanMessage(content=user)])
+    text = content_text(response.content)
+    return text if text.strip() else None
 
 
 def debate_entry(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any]:
     ctx = runtime.context
     ctx.budgets.consume("debate_rounds")
     ctx.emit("debate_entry", "debate opened with three specialists")
+    enrichment = enrich_historical_intelligence(dict(state), ctx)
     return {
         "debate_round": 1,
         "dissent": [],
@@ -36,6 +48,7 @@ def debate_entry(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[st
         "critique_responses": [],
         "investigation_experiments": [],
         "current_node": "debate_entry",
+        **enrichment,
     }
 
 
@@ -100,8 +113,13 @@ def consensus_round(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict
     )
 
     try:
-        response = model.invoke([SystemMessage(content=system), HumanMessage(content=user)])
-        turn = parse_model(content_text(response.content), ConsensusTurn)
+        text = _consensus_text(model, system, user)
+        if text is None:
+            ctx.emit("consensus_round", "empty consensus output; retrying once")
+            text = _consensus_text(model, system, f"{user}\n\n{_EMPTY_RETRY_NOTE}")
+        if text is None:
+            raise OutputParseError("empty model output")
+        turn = parse_model(text, ConsensusTurn)
     except OutputParseError as exc:
         ctx.emit("consensus_round", f"consensus output rejected: {exc}")
         return {

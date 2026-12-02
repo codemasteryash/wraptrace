@@ -1,0 +1,7 @@
+2026-08-19T09:30:01Z INFO starting training run id=HIST-003 config=configs/train.yaml
+2026-08-19T09:30:01Z INFO resolved config batch_size=256 num_workers=4 hidden_dim=256 precision=fp16
+2026-08-19T09:30:02Z INFO step 1 loss=2.63 grad_norm=1.02 step_ms=88.4 loader_wait_ms=21.0
+2026-08-19T09:30:03Z WARN non-finite loss detected step=14 value=nan
+2026-08-19T09:30:03Z ERROR loss became NaN after enabling fp16 without loss scaling
+2026-08-19T09:30:03Z ERROR training aborted: numerical instability
+2026-08-19T09:30:03Z INFO run finished exit_code=1

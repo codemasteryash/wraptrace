@@ -63,6 +63,14 @@ def _simulate(config: dict, max_steps: int, seed: int) -> dict:
 
     median_step_ms = statistics.median(step_times)
     samples_per_second = round((batch_size / median_step_ms) * 1000.0, 2)
+    precision = str(config.get("precision", "fp32"))
+    peak_vram_mb = round(
+        1024.0
+        + batch_size * (2.6 if precision == "fp16" else 2.0)
+        + hidden_dim * 0.5
+        + (256.0 if bool(config.get("pin_memory", False)) else 0.0),
+        1,
+    )
 
     return {
         "steps": max_steps,
@@ -70,6 +78,7 @@ def _simulate(config: dict, max_steps: int, seed: int) -> dict:
         "median_step_time_ms": round(median_step_ms, 3),
         "dataloader_wait_ms": round(loader_ms, 3),
         "compute_ms": round(compute_ms, 3),
+        "peak_vram_mb": peak_vram_mb,
         "loss": losses,
         "grad_norm": grad_norms,
         "val_loss": round(losses[-1] * 0.92 + 0.05, 5),
@@ -80,7 +89,7 @@ def _simulate(config: dict, max_steps: int, seed: int) -> dict:
             "hidden_dim": hidden_dim,
             "learning_rate": lr,
             "pin_memory": bool(config.get("pin_memory", False)),
-            "precision": config.get("precision", "fp32"),
+            "precision": precision,
         },
     }
 

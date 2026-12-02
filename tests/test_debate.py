@@ -237,3 +237,16 @@ def test_an_accepted_critique_stops_being_dissent(settings_factory, tmp_path: Pa
 
     assert "C-ml_specialist-2-1" not in unresolved
     assert "C-code_specialist-2-1" in unresolved
+
+def test_near_miss_model_labels_are_normalised() -> None:
+    from app.nodes.debate.turns import ConsensusTurn, CritiqueDraft, ResponseDraft
+
+    draft = CritiqueDraft(target_hypothesis_id="H-1", stance="dispute", reason="x")
+    assert draft.stance == "DISPUTES"
+
+    response = ResponseDraft(critique_id="C-1", response="partially-accept", justification="x")
+    assert response.response == "PARTIAL"
+
+    turn = ConsensusTurn(status="qualified_consensus", next_action="propose-patch")
+    assert turn.status == "QUALIFIED_CONSENSUS"
+    assert turn.next_action == "PROPOSE_PATCH"

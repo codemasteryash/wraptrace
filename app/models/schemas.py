@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.models.choices import RESPONSE_ALIASES, STANCE_ALIASES, normalized_choice
 
 IncidentType = Literal[
     "THROUGHPUT_REGRESSION",
@@ -79,6 +81,11 @@ class Critique(_Base):
     reason: str
     evidence_ids: list[str] = Field(default_factory=list)
 
+    @field_validator("stance", mode="before")
+    @classmethod
+    def _normalise_stance(cls, value: object) -> object:
+        return normalized_choice(value, STANCE_ALIASES)
+
 
 class CritiqueResponse(_Base):
     """An agent's explicit answer to a critique of its own hypothesis.
@@ -94,6 +101,11 @@ class CritiqueResponse(_Base):
     response: Literal["ACCEPT", "REJECT", "PARTIAL"]
     justification: str
     evidence_ids: list[str] = Field(default_factory=list)
+
+    @field_validator("response", mode="before")
+    @classmethod
+    def _normalise_response(cls, value: object) -> object:
+        return normalized_choice(value, RESPONSE_ALIASES)
 
 
 class AgentOpinion(_Base):

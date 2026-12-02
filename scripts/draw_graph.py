@@ -70,12 +70,14 @@ MAIN_EDGES: set[tuple[str, str]] = {
     ("route_incident", "gpu_diagnostics"),
     ("route_incident", "training_diagnostics"),
     ("route_incident", "source_inspection"),
+    ("route_incident", "analyze_logs"),
     ("route_incident", "human_review"),
     ("retrieve_history", "investigation_debate"),
     ("reproduce_incident", "investigation_debate"),
     ("gpu_diagnostics", "investigation_debate"),
     ("training_diagnostics", "investigation_debate"),
     ("source_inspection", "investigation_debate"),
+    ("analyze_logs", "investigation_debate"),
     ("human_review", "final_report"),
     ("investigation_debate", "recommend"),
     ("recommend", "patch_proposal"),
@@ -126,6 +128,7 @@ MAIN_NODE_KEYS = {
     "gpu_diagnostics",
     "training_diagnostics",
     "source_inspection",
+    "analyze_logs",
     "investigation_debate",
     "recommend",
     "human_review",
@@ -461,14 +464,15 @@ def build_layout() -> None:
     )
 
     diagnostics = [
-        ("retrieve_history", 180, "N06", "SIE embed + rerank"),
-        ("reproduce_incident", 360, "N07", "benchmark + baseline"),
-        ("gpu_diagnostics", 540, "N08", "telemetry + profile"),
-        ("training_diagnostics", 720, "N09", "metrics + NaN scan"),
-        ("source_inspection", 900, "N10", "git diff + config"),
+        ("retrieve_history", 108, "N06", "SIE embed + rerank"),
+        ("reproduce_incident", 278, "N07", "benchmark + baseline"),
+        ("gpu_diagnostics", 448, "N08", "telemetry + profile"),
+        ("training_diagnostics", 618, "N09", "metrics + NaN scan"),
+        ("source_inspection", 788, "N10", "git diff + config"),
+        ("analyze_logs", 958, "N10b", "burst logs + groups"),
     ]
     for key, x, badge, line in diagnostics:
-        add_node(Node(key, x, 810, 164, 80, key, "", "diag", badge=badge, subtitle_lines=[line]))
+        add_node(Node(key, x, 810, 148, 80, key, "", "diag", badge=badge, subtitle_lines=[line]))
 
     add_node(
         Node(
@@ -710,11 +714,12 @@ def main_routes() -> list[Route]:
     ]
 
     diagnostics = [
-        ("retrieve_history", 180),
-        ("reproduce_incident", 360),
-        ("gpu_diagnostics", 540),
-        ("training_diagnostics", 720),
-        ("source_inspection", 900),
+        ("retrieve_history", 108),
+        ("reproduce_incident", 278),
+        ("gpu_diagnostics", 448),
+        ("training_diagnostics", 618),
+        ("source_inspection", 788),
+        ("analyze_logs", 958),
     ]
     for index, (key, x) in enumerate(diagnostics):
         routes.append(
@@ -722,17 +727,18 @@ def main_routes() -> list[Route]:
                 "route_incident",
                 key,
                 [anchor("route_incident", "bottom"), (540, 735), (x, 735), (x, 770)],
-                "fan-out · all five" if index == 0 else "",
+                "fan-out · all six" if index == 0 else "",
                 (760, 721) if index == 0 else None,
             )
         )
 
     joins = [
-        ("retrieve_history", 180, 430),
-        ("reproduce_incident", 360, 480),
-        ("gpu_diagnostics", 540, 530),
-        ("training_diagnostics", 720, 580),
-        ("source_inspection", 900, 630),
+        ("retrieve_history", 108, 400),
+        ("reproduce_incident", 278, 456),
+        ("gpu_diagnostics", 448, 512),
+        ("training_diagnostics", 618, 568),
+        ("source_inspection", 788, 624),
+        ("analyze_logs", 958, 680),
     ]
     for index, (key, x, entry) in enumerate(joins):
         routes.append(
@@ -1083,7 +1089,7 @@ def render(out: Path) -> Path:
         1040,
         1830,
         "Main graph — app/graph/builder.py",
-        "N01–N18, plus guard and human-review branches",
+        "N01–N18, plus log intelligence and human-review branches",
     )
     c.panel(
         1080,

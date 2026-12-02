@@ -1,0 +1,42 @@
+{
+  "metrics": {
+    "counters": {
+      "llm_calls{role=code_specialist,turn=critique}": 1,
+      "llm_calls{role=code_specialist,turn=response}": 1,
+      "llm_calls{role=code_specialist,turn=specialist}": 1,
+      "llm_calls{role=gpu_specialist,turn=critique}": 1,
+      "llm_calls{role=gpu_specialist,turn=response}": 1,
+      "llm_calls{role=gpu_specialist,turn=specialist}": 1,
+      "llm_calls{role=ml_specialist,turn=critique}": 1,
+      "llm_calls{role=ml_specialist,turn=response}": 1,
+      "llm_calls{role=ml_specialist,turn=specialist}": 1,
+      "react_tools_available{model=openai-chat,role=code_specialist}": 3,
+      "react_tools_available{model=openai-chat,role=gpu_specialist}": 4,
+      "react_tools_available{model=openai-chat,role=ml_specialist}": 3
+    },
+    "values": {},
+    "elapsed_s": 187.015
+  },
+  "budgets": {
+    "limits": {
+      "specialist_calls": 9,
+      "debate_rounds": 2,
+      "forged_tools": 2,
+      "experiments": 3,
+      "mcp_calls": 20,
+      "generated_tool_calls": 20
+    },
+    "used": {
+      "debate_rounds": 2,
+      "specialist_calls": 9
+    },
+    "remaining": {
+      "specialist_calls": 0,
+      "debate_rounds": 0,
+      "forged_tools": 2,
+      "experiments": 3,
+      "mcp_calls": 20,
+      "generated_tool_calls": 20
+    }
+  }
+}

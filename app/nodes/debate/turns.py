@@ -18,7 +18,13 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from app.models.choices import (
+    RESPONSE_ALIASES,
+    STANCE_ALIASES,
+    normalized_choice,
+)
 
 
 class HypothesisDraft(BaseModel):
@@ -42,6 +48,11 @@ class CritiqueDraft(BaseModel):
     reason: str
     observations: list[str] = Field(default_factory=list)
 
+    @field_validator("stance", mode="before")
+    @classmethod
+    def _normalise_stance(cls, value: object) -> object:
+        return normalized_choice(value, STANCE_ALIASES)
+
 
 class CrossCritiqueTurn(BaseModel):
     critique_of_others: list[CritiqueDraft] = Field(default_factory=list)
@@ -54,6 +65,11 @@ class ResponseDraft(BaseModel):
     response: Literal["ACCEPT", "REJECT", "PARTIAL"]
     justification: str
     observations: list[str] = Field(default_factory=list)
+
+    @field_validator("response", mode="before")
+    @classmethod
+    def _normalise_response(cls, value: object) -> object:
+        return normalized_choice(value, RESPONSE_ALIASES)
 
 
 class SpecialistResponseTurn(BaseModel):
@@ -82,6 +98,11 @@ class ConsensusTurn(BaseModel):
     experiment_overrides: dict[str, object] = Field(default_factory=dict)
     rationale: str = ""
     requested_tool: dict[str, object] | None = None
+
+    @field_validator("status", "next_action", mode="before")
+    @classmethod
+    def _normalise_labels(cls, value: object) -> object:
+        return normalized_choice(value)
 
 
 class PatchTurn(BaseModel):

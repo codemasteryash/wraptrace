@@ -37,6 +37,7 @@ _PREFIXES: dict[str, str] = {
     "verification": "VERIFY",
     "specialist": "SIE-OBS",
     "history": "HIST-OBS",
+    "log": "LOG-OBS",
     "tool": "TOOL-OBS",
     "debate": "DEBATE-OBS",
 }

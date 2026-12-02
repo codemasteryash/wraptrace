@@ -44,6 +44,7 @@ class RunRequest:
     target_sha: str | None = None
     training_command: str | None = None
     log_path: str | None = None
+    log_dir: str | None = None
 
     @classmethod
     def from_incident(cls, payload: dict[str, Any], settings: Settings) -> RunRequest:
@@ -73,6 +74,7 @@ class RunRequest:
             target_sha=payload.get("target_sha"),
             training_command=payload.get("training_command"),
             log_path=payload.get("log_path"),
+            log_dir=payload.get("log_dir"),
         )
 
 
@@ -86,6 +88,7 @@ def initial_state(request: RunRequest) -> dict[str, Any]:
         "target_sha": request.target_sha,
         "training_command": request.training_command,
         "log_path": request.log_path,
+        "log_dir": request.log_dir,
     }
 
 

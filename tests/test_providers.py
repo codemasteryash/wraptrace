@@ -344,3 +344,9 @@ def test_fixture_chat_model_is_a_real_langchain_model() -> None:
     model = FixtureChatModel(role="test", turns=[{"content": "ok"}])
     assert isinstance(model, BaseChatModel)
     assert model._llm_type == "warptrace-fixture"
+
+def test_live_model_alias_resolves_short_extractor_name() -> None:
+    from app.models.sie_live import resolve_model
+
+    assert resolve_model("gliner2-large-v1") == "fastino/gliner2-large-v1"
+    assert resolve_model("Qwen/Qwen3-Embedding-4B") == "Qwen/Qwen3-Embedding-4B"

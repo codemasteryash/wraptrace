@@ -10,5 +10,6 @@
   "base_sha": "411e60ab265382c685d92727a860fb4be1df72bf",
   "target_sha": "8ff9d941e49a7c90e15974f1b6fab2ecf56c8ad2",
   "training_command": "python train.py --config configs/train.yaml",
-  "log_path": null
+  "log_path": null,
+  "log_dir": "fixtures/logs/WT-001"
 }

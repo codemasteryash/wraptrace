@@ -29,6 +29,18 @@ logger = logging.getLogger(__name__)
 
 _RETRYABLE = (ServerError, ProvisioningError, SIEConnectionError)
 
+# The fixture corpus records the short extractor name, so the default stays
+# short. The live catalogue publishes the owner-qualified id only; resolving the
+# alias here keeps fixtures stable and live mode working.
+_MODEL_ALIASES = {
+    "gliner2-large-v1": "fastino/gliner2-large-v1",
+}
+
+
+def resolve_model(model: str) -> str:
+    """Map a logical model name to the id the live catalogue expects."""
+    return _MODEL_ALIASES.get(model, model)
+
 
 class LiveSIE:
     mode = LayerMode.LIVE
@@ -82,7 +94,7 @@ class LiveSIE:
     ) -> list[dict[str, Any]]:
         result = self._call(
             self._client.extract,
-            model,
+            resolve_model(model),
             list(items),
             labels=labels,
             output_schema=output_schema,
@@ -91,7 +103,7 @@ class LiveSIE:
         return self._as_list(result)
 
     def encode(self, model: str, items: Sequence[dict[str, Any]]) -> list[list[float]]:
-        result = self._call(self._client.encode, model, list(items))
+        result = self._call(self._client.encode, resolve_model(model), list(items))
         vectors: list[list[float]] = []
         for item in self._as_list(result):
             dense = item.get("dense")
@@ -106,7 +118,7 @@ class LiveSIE:
         query: dict[str, Any],
         items: Sequence[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        result = self._call(self._client.score, model, query=query, items=list(items))
+        result = self._call(self._client.score, resolve_model(model), query=query, items=list(items))
         payload = dict(result) if not isinstance(result, list) else dict(result[0])
         return [dict(entry) for entry in payload.get("scores", [])]
 

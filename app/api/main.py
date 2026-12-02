@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
@@ -33,6 +33,7 @@ class IncidentBody(BaseModel):
     target_sha: str | None = None
     training_command: str | None = None
     log_path: str | None = None
+    log_dir: str | None = None
 
 
 class ApprovalBody(BaseModel):
@@ -122,6 +123,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not report:
             raise HTTPException(status_code=409, detail=f"run {run_id} has no report yet")
         return report
+
+    @app.get("/api/runs/{run_id}/report.md", response_class=PlainTextResponse)
+    def get_markdown_report(run_id: str, request: Request) -> PlainTextResponse:
+        described = manager(request).describe(run_id)
+        if described is None:
+            raise HTTPException(status_code=404, detail=f"run {run_id} not found")
+        report = described.get("final_report") or {}
+        ref = report.get("markdown_artifact")
+        if not ref:
+            raise HTTPException(status_code=409, detail=f"run {run_id} has no Markdown report yet")
+
+        root = current_settings(request).artifact_root.resolve()
+        path = (root / ref).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise HTTPException(status_code=404, detail=f"Markdown report for {run_id} is missing")
+        return PlainTextResponse(
+            path.read_text(encoding="utf-8"),
+            media_type="text/markdown; charset=utf-8",
+        )
+
+    @app.get("/api/runs/{run_id}/artifacts/{artifact_path:path}")
+    def get_artifact(run_id: str, artifact_path: str, request: Request) -> FileResponse:
+        """Serve a file under this run's artifact directory only."""
+        root = current_settings(request).artifact_root.resolve()
+        run_root = (root / run_id).resolve()
+        if not run_root.is_relative_to(root) or not run_root.is_dir():
+            raise HTTPException(status_code=404, detail=f"run {run_id} not found")
+
+        path = (run_root / artifact_path).resolve()
+        if not path.is_relative_to(run_root) or not path.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail=f"artifact {artifact_path!r} not found for run {run_id}",
+            )
+        return FileResponse(path)
 
     @app.get("/api/runs/{run_id}/events")
     async def events(run_id: str, request: Request) -> EventSourceResponse:

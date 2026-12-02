@@ -1,0 +1,7 @@
+2026-09-02T14:12:01Z INFO starting training run id=HIST-002 config=configs/train.yaml
+2026-09-02T14:12:01Z INFO resolved config batch_size=1024 num_workers=4 hidden_dim=512 precision=fp32
+2026-09-02T14:12:03Z INFO step 1 loss=2.71 grad_norm=1.18 step_ms=402.1 loader_wait_ms=44.0
+2026-09-02T14:12:05Z INFO allocated 78120 MB on device cuda:0
+2026-09-02T14:12:05Z ERROR CUDA out of memory. Tried to allocate 2048.00 MiB
+2026-09-02T14:12:05Z ERROR torch.cuda.OutOfMemoryError: CUDA out of memory
+2026-09-02T14:12:05Z INFO run finished exit_code=1

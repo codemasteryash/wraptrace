@@ -52,6 +52,84 @@ def _catalogue(items: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _log_block(state: Mapping[str, Any]) -> str:
+    groups = state.get("log_groups") or []
+    stats = state.get("group_statistics") or {}
+    if not groups and not stats.get("provided"):
+        return json.dumps({"provided": False, "note": "no log corpus was supplied for this run"}, indent=2)
+
+    compact_groups = [
+        {
+            "group_id": group.get("group_id"),
+            "level": group.get("level"),
+            "count": group.get("count"),
+            "template": group.get("template"),
+            "novel": group.get("novel"),
+            "recurring": group.get("recurring"),
+            "historical_matches": group.get("historical_matches", []),
+            "facts": (group.get("extraction") or {}).get("facts", {}),
+        }
+        for group in groups[:8]
+    ]
+    return json.dumps(
+        {
+            "provided": True,
+            "statistics": stats,
+            "files": [
+                {
+                    "path": item.get("path"),
+                    "lines": item.get("line_count"),
+                    "truncated": item.get("truncated"),
+                    "redactions": item.get("redactions"),
+                }
+                for item in (state.get("current_run_log_files") or [])[:8]
+            ],
+            "top_groups": compact_groups,
+            "extraction_modes": sorted(
+                {
+                    str(item.get("source_mode"))
+                    for item in (state.get("log_group_extractions") or [])
+                }
+            ),
+        },
+        indent=2,
+        default=str,
+    )
+
+
+def _history_block(state: Mapping[str, Any]) -> str:
+    matches = state.get("historical_matches") or []
+    if not matches:
+        return json.dumps({"provided": False, "note": "no historical incident was retrieved"}, indent=2)
+
+    compact = [
+        {
+            "incident_id": item.get("incident_id"),
+            "title": item.get("title"),
+            "root_cause": item.get("root_cause"),
+            "fix": item.get("fix"),
+            "fix_verified": item.get("fix_verified"),
+            "score": item.get("score"),
+            "structural_overlap": item.get("structural_overlap"),
+            "metric_comparison": item.get("metric_comparison"),
+        }
+        for item in matches[:5]
+    ]
+    return json.dumps(
+        {
+            "provided": True,
+            "matches": compact,
+            "verified_fixes": (state.get("historical_verified_fixes") or [])[:3],
+            "note": (
+                "A historical fix is precedent, not proof. It has extraction weight and "
+                "cannot establish the current root cause without current-run evidence."
+            ),
+        },
+        indent=2,
+        default=str,
+    )
+
+
 def _incident_block(state: Mapping[str, Any]) -> str:
     metadata = state.get("incident_metadata") or {}
     fields = state.get("extracted_fields") or {}
@@ -89,6 +167,8 @@ Operating rules:
   confidence at or below 0.3 and mark it as needing evidence.
 - Do not propose patches. Do not modify files. Do not run destructive commands.
 - Distinguish correlation from cause. State what would falsify your hypothesis.
+- Grouped log evidence and historical precedent are extraction-weight evidence. A
+  historical fix can guide an experiment; it cannot become a measurement.
 
 Return a single JSON object, with no prose before or after it:
 
@@ -139,6 +219,12 @@ def specialist_user(
         "",
         "OBSERVATION CATALOGUE",
         _catalogue(observations),
+        "",
+        "LOG INTELLIGENCE (grouped; deterministic)",
+        _log_block(state),
+        "",
+        "HISTORICAL INCIDENT INTELLIGENCE",
+        _history_block(state),
     ]
 
     if round_number == 1:
@@ -214,6 +300,12 @@ def critique_user(
             "OBSERVATION CATALOGUE",
             _catalogue(observations),
             "",
+            "LOG INTELLIGENCE (grouped; deterministic)",
+            _log_block(state),
+            "",
+            "HISTORICAL INCIDENT INTELLIGENCE",
+            _history_block(state),
+            "",
             "OTHER SPECIALISTS' HYPOTHESES",
             json.dumps(other_opinions, indent=2, default=str),
             "",
@@ -283,6 +375,12 @@ def response_user(
             "",
             "OBSERVATION CATALOGUE",
             _catalogue(observations),
+            "",
+            "LOG INTELLIGENCE (grouped; deterministic)",
+            _log_block(state),
+            "",
+            "HISTORICAL INCIDENT INTELLIGENCE",
+            _history_block(state),
             "",
             "YOUR PREVIOUS OPINION",
             json.dumps(own_opinion or {}, indent=2, default=str),
@@ -394,6 +492,12 @@ def consensus_user(
             "COMPUTED SUPPORT (authoritative — do not recompute or contradict)",
             json.dumps(support_table, indent=2, default=str),
             "",
+            "LOG INTELLIGENCE (grouped; deterministic)",
+            _log_block(state),
+            "",
+            "HISTORICAL INCIDENT INTELLIGENCE",
+            _history_block(state),
+            "",
             "CROSS-AGENT CRITIQUES",
             json.dumps(critiques or [], indent=2, default=str),
             "",
@@ -440,6 +544,12 @@ def patch_user(
         "",
         "OBSERVATION CATALOGUE",
         _catalogue(observations),
+        "",
+        "LOG INTELLIGENCE (grouped; deterministic)",
+        _log_block(state),
+        "",
+        "HISTORICAL INCIDENT INTELLIGENCE",
+        _history_block(state),
         "",
         "CURRENT FILE CONTENT (repository-relative)",
         json.dumps(state.get("code_context", {}).get("files", {}), indent=2, default=str),

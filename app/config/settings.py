@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -63,6 +63,25 @@ class Settings(BaseSettings):
     artifact_root: Path = PROJECT_ROOT / "artifacts"
     fixture_root: Path = PROJECT_ROOT / "fixtures"
     db_path: Path = PROJECT_ROOT / "artifacts" / "warptrace.sqlite3"
+    # The incident corpus has its own database: checkpoint state and historical
+    # retrieval have different lifecycles and must not share a schema. The
+    # default is derived from artifact_root so a test run never reads or writes
+    # the repository's long-lived corpus.
+    history_index_path: Path | None = None
+    # Optional override for the historical run corpus. The default keeps the
+    # checked-in fixture corpus, so a clone is usable without extra setup.
+    historical_log_dir: Path | None = None
+
+    # --- Log intelligence ------------------------------------------------
+    log_max_files: int = 24
+    log_max_file_bytes: int = 1_000_000
+    log_max_total_bytes: int = 4_000_000
+    log_burst_max_lines: int = 200
+    log_burst_max_gap_s: float = 5.0
+    log_max_bursts: int = 200
+    log_group_max_groups: int = 500
+    log_group_extraction_limit: int = 5
+    historical_retrieval_limit: int = 3
 
     # --- Budgets ---------------------------------------------------------
     max_repair_attempts: int = 2
@@ -82,6 +101,7 @@ class Settings(BaseSettings):
     performance_noise_sigma: float = 2.0
     performance_min_improvement: float = 0.05
     performance_repeats: int = 3
+    performance_warmup_steps: int = 1
     quality_regression_tolerance: float = 0.02
     correctness_tolerance: float = 1e-5
     verifier_timeout_s: float = 180.0
@@ -91,6 +111,19 @@ class Settings(BaseSettings):
     @classmethod
     def _resolve(cls, value: Path) -> Path:
         return value if value.is_absolute() else (PROJECT_ROOT / value).resolve()
+
+    @field_validator("history_index_path", "historical_log_dir", mode="after")
+    @classmethod
+    def _resolve_optional(cls, value: Path | None) -> Path | None:
+        if value is None:
+            return None
+        return value if value.is_absolute() else (PROJECT_ROOT / value).resolve()
+
+    @model_validator(mode="after")
+    def _derive_paths(self) -> Settings:
+        if self.history_index_path is None:
+            self.history_index_path = self.artifact_root / "history" / "incidents.sqlite3"
+        return self
 
     @property
     def fixtures_sie(self) -> Path:
@@ -104,9 +137,25 @@ class Settings(BaseSettings):
     def fixtures_runs(self) -> Path:
         return self.fixture_root / "runs"
 
+    @property
+    def historical_logs_root(self) -> Path:
+        return self.historical_log_dir or self.fixture_root / "history" / "runs"
+
+    @property
+    def history_index_db(self) -> Path:
+        """The resolved history database path.
+
+        ``history_index_path`` is optional so a test can derive it from its own
+        artifact root; the model validator always fills it before use.
+        """
+        assert self.history_index_path is not None
+        return self.history_index_path
+
     def ensure_dirs(self) -> None:
         for path in (self.artifact_root, self.fixtures_sie, self.fixtures_llm, self.fixtures_runs):
             path.mkdir(parents=True, exist_ok=True)
+        if self.history_index_path is not None:
+            self.history_index_path.parent.mkdir(parents=True, exist_ok=True)
 
 
 @lru_cache(maxsize=1)
