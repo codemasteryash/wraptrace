@@ -119,7 +119,19 @@ def consensus_round(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict
             text = _consensus_text(model, system, f"{user}\n\n{_EMPTY_RETRY_NOTE}")
         if text is None:
             raise OutputParseError("empty model output")
-        turn = parse_model(text, ConsensusTurn)
+        try:
+            turn = parse_model(text, ConsensusTurn)
+        except OutputParseError as parse_exc:
+            ctx.emit("consensus_round", f"invalid consensus schema; retrying once: {parse_exc}")
+            repair_prompt = (
+                f"{user}\n\n"
+                f"Your previous output could not be parsed as ConsensusTurn ({parse_exc}). "
+                "Reply with exactly one valid JSON object matching the schema and use {} (not null) for objects/lists."
+            )
+            repaired = _consensus_text(model, system, repair_prompt)
+            if repaired is None:
+                raise parse_exc
+            turn = parse_model(repaired, ConsensusTurn)
     except OutputParseError as exc:
         ctx.emit("consensus_round", f"consensus output rejected: {exc}")
         return {

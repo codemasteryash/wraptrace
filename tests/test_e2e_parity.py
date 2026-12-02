@@ -70,9 +70,10 @@ _EXPECTED_NODES = {
     "debate_exit",
     "recommend",
     "patch_proposal",
-    "approval_gate",
     "apply_patch",
     "verify",
+    "approval_gate",
+    "promote_patch",
     "final_report",
 }
 
@@ -84,6 +85,7 @@ def _run(settings_factory, payload: dict, repo: Path, tmp_path: Path, tools: str
         fixture_root=FIXTURES,
         warptrace_tools=tools,
         approval_required=False,
+        enable_nsight_profiling=False,
     )
     request = RunRequest.from_incident(payload, settings)
     graph, context = build_runtime(settings, request, checkpointer=InMemorySaver())
@@ -96,17 +98,28 @@ def _run(settings_factory, payload: dict, repo: Path, tmp_path: Path, tools: str
 
 
 def test_fixture_and_live_tools_share_the_same_pipeline(settings_factory, tmp_path: Path) -> None:
-    repo, base, target = make_fixture_repo(tmp_path / "repo")
-    payload = incident_payload()
-    payload.update(
-        repo_root=str(repo),
-        base_sha=base,
-        target_sha=target,
+    repo_fixture, base_f, target_f = make_fixture_repo(tmp_path / "repo-fixture")
+    repo_live, base_l, target_l = make_fixture_repo(tmp_path / "repo-live")
+
+    payload_fixture = incident_payload()
+    payload_fixture.update(
+        repo_root=str(repo_fixture),
+        base_sha=base_f,
+        target_sha=target_f,
+        incident_id="WT-001",
+    )
+    payload_live = incident_payload()
+    payload_live.update(
+        repo_root=str(repo_live),
+        base_sha=base_l,
+        target_sha=target_l,
         incident_id="WT-001",
     )
 
-    fixture_result, fixture_context = _run(settings_factory, payload, repo, tmp_path, "fixture")
-    live_result, live_context = _run(settings_factory, payload, repo, tmp_path, "live")
+    fixture_result, fixture_context = _run(
+        settings_factory, payload_fixture, repo_fixture, tmp_path, "fixture"
+    )
+    live_result, live_context = _run(settings_factory, payload_live, repo_live, tmp_path, "live")
 
     fixture_report = fixture_result["final_report"]
     live_report = live_result["final_report"]
@@ -117,6 +130,8 @@ def test_fixture_and_live_tools_share_the_same_pipeline(settings_factory, tmp_pa
         assert report["patch"]["changed_existing_files"] == ["configs/train.yaml"]
         assert report["patch"]["applied"] is True
         assert report["patch"]["approval"] == "APPROVED"
+        assert report["patch"]["promoted_to_repo"] is True
+        assert report["profiling"]["comparison"]
         assert [gate["gate"] for gate in report["verification"]["gates"]] == [
             "build",
             "correctness",

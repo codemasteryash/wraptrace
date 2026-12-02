@@ -82,6 +82,10 @@ def tool_evidence_key(tool_name: str, payload: dict[str, Any]) -> tuple[str, str
         return "gpu.telemetry", "gpu", "measurement"
     if tool_name == "capture_profiler_trace":
         return "gpu.profile", "gpu", "measurement"
+    if tool_name == "run_nsight_profiling":
+        return "gpu.nsight", "gpu", "measurement"
+    if tool_name == "query_profile_history":
+        return "profile.history", "history", "extraction"
     if tool_name == "run_training_benchmark":
         return "repro.benchmark", "verification", "measurement"
     if tool_name == "benchmark_config_override":
@@ -123,8 +127,22 @@ def summarise_tool_payload(tool_name: str, payload: dict[str, Any]) -> str:
             f"profiler: mean {summary.get('mean_utilization_percent')}% utilisation, "
             f"idle fraction {summary.get('idle_fraction')}"
         )
+    if tool_name == "run_nsight_profiling":
+        nsys_status = (payload.get("nsys") or {}).get("status", "unavailable")
+        ncu_status = (payload.get("ncu") or {}).get("status", "unavailable")
+        return f"nsight ({payload.get('phase', 'current')}): nsys={nsys_status}, ncu={ncu_status}"
+    if tool_name == "query_profile_history":
+        return f"profile DB history: {payload.get('count', 0)} prior run(s)"
     if tool_name == "run_training_benchmark":
         metrics = payload.get("metrics") or {}
+        timings = metrics.get("cuda_timings_ms")
+        if isinstance(timings, dict) and timings:
+            timing_str = ", ".join(f"{k}={v} ms" for k, v in timings.items())
+            return (
+                f"CUDA benchmark: {metrics.get('samples_per_second')} samples/s, "
+                f"step {metrics.get('median_step_time_ms')} ms, "
+                f"correct={metrics.get('cuda_correct')}; {timing_str}"
+            )
         return (
             f"benchmark: {metrics.get('samples_per_second')} samples/s, "
             f"step {metrics.get('median_step_time_ms')} ms, "

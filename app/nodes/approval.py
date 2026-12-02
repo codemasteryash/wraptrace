@@ -26,12 +26,20 @@ def approval_gate(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[s
             "current_node": "approval_gate",
         }
 
+    verification = state.get("verification_result") or {}
+    comparison = state.get("profile_comparison") or {}
     request = {
         "run_id": ctx.run_id,
         "diff": patch.get("diff", ""),
         "changed_existing_files": patch.get("changed_existing_files", []),
         "rationale": state.get("patch_rationale", ""),
         "consensus": state.get("consensus_status"),
+        "verification": {
+            "status": verification.get("status"),
+            "reason": verification.get("reason"),
+            "gates": verification.get("gates", []),
+        },
+        "comparison": comparison,
     }
 
     if not ctx.settings.approval_required:
@@ -68,7 +76,7 @@ def approval_gate(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[s
 
 def after_approval(state: WarpTraceState) -> str:
     if state.get("approval_status") == "APPROVED":
-        return "apply_patch"
+        return "promote_patch"
     return "final_report"
 
 

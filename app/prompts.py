@@ -130,6 +130,34 @@ def _history_block(state: Mapping[str, Any]) -> str:
     )
 
 
+def _nsight_block(state: Mapping[str, Any]) -> str:
+    current = state.get("current_nsight") or {}
+    prior = state.get("historical_profile_runs") or []
+    return json.dumps(
+        {
+            "current_profile_id": state.get("current_profile_id"),
+            "current_nsight": {
+                "nsys": (current.get("nsys") or {}),
+                "ncu": (current.get("ncu") or {}),
+            },
+            "prior_sql_profiles": [
+                {
+                    "profile_id": item.get("profile_id"),
+                    "run_id": item.get("run_id"),
+                    "phase": item.get("phase"),
+                    "metrics": item.get("metrics"),
+                    "nsys_status": item.get("nsys_status"),
+                    "ncu_status": item.get("ncu_status"),
+                    "created_at": item.get("created_at"),
+                }
+                for item in prior[:5]
+            ],
+        },
+        indent=2,
+        default=str,
+    )
+
+
 def _incident_block(state: Mapping[str, Any]) -> str:
     metadata = state.get("incident_metadata") or {}
     fields = state.get("extracted_fields") or {}
@@ -203,6 +231,14 @@ def specialist_system(role: str) -> str:
     )
 
 
+def _code_files_block(state: Mapping[str, Any]) -> str:
+    files = (state.get("code_context") or {}).get("files") or {}
+    if not files:
+        return "(no repository files preloaded; pass a repo-relative path to inspect_existing_script)"
+    compact = {str(path): str(content)[:12_000] for path, content in list(files.items())[:3]}
+    return json.dumps(compact, indent=2, default=str)
+
+
 def specialist_user(
     *,
     role: str,
@@ -220,11 +256,17 @@ def specialist_user(
         "OBSERVATION CATALOGUE",
         _catalogue(observations),
         "",
+        "INSPECTED REPOSITORY FILES (repo-relative paths)",
+        _code_files_block(state),
+        "",
         "LOG INTELLIGENCE (grouped; deterministic)",
         _log_block(state),
         "",
         "HISTORICAL INCIDENT INTELLIGENCE",
         _history_block(state),
+        "",
+        "NSIGHT & SQL PROFILING DATA (nsys / ncu / prior runs)",
+        _nsight_block(state),
     ]
 
     if round_number == 1:
@@ -406,7 +448,14 @@ Rules:
 - Choose EXPERIMENT only when a single experiment would separate the leading
   hypotheses. "Collect more data" is not an experiment.
 - Choose PROPOSE_PATCH only when the root cause is supported by at least one
-  weight-3 measurement and at least one repository fact.
+  weight-3 measurement and at least one repository fact. For CUDA / kernel targets,
+  when `repro.benchmark` provides weight-3 kernel/step timings and `code.file.*`
+  establishes a concrete kernel or launch bottleneck, choose the kernel/launch
+  hypothesis as `root_cause_hypothesis_id` and return `next_action: "PROPOSE_PATCH"`
+  even if `nsys` or `ncu` hardware counters are unavailable (e.g. `ERR_NVGPUCTRPERM`
+  or timeout) — do NOT return `RECOMMEND` merely to note a classification label mismatch
+  when the incident asks to optimize the `.cu` code, because isolated verification will
+  compile and benchmark the patch before asking the user to approve.
 - Cite observations by their bare catalogue name: the text before the first
   "|". Never cite the rendered line, the weight, or an evidence ID.
 - Never claim a measurement that is absent from the catalogue.
@@ -517,10 +566,15 @@ PATCH_AUTHOR_SYSTEM = """You are a senior engineer writing the smallest possible
 Hard constraints:
 - Modify existing files only. Never create, delete or rename a file.
 - Stay inside the repository. Paths are repository-relative.
-- Change as few lines as possible. No refactors, no formatting churn, no new
-  dependencies, no new abstractions.
-- The patch must apply cleanly to the stated base revision.
-- If the evidence does not justify a code change, return an empty diff and say so.
+- Change as few lines as possible (prefer <= 25 changed lines). No refactors,
+  no formatting churn, no new dependencies, no new abstractions.
+- The patch must apply cleanly to the file shown in CURRENT FILE CONTENT.
+- When consensus selected PROPOSE_PATCH, write a valid unified diff optimizing
+  the confirmed bottleneck so the isolated verification harness can compile,
+  run, and benchmark it. Do NOT return an empty diff solely because nsys/ncu
+  hardware counters are unavailable or run-to-run variance is unmeasured; isolated
+  verification will benchmark and gate the patch before asking the user to approve.
+- Only return an empty diff if CURRENT FILE CONTENT is missing or no safe change exists.
 
 Return one JSON object:
 
@@ -535,21 +589,21 @@ Return one JSON object:
 def patch_user(
     *, state: Mapping[str, Any], consensus: dict[str, Any], observations: list[dict[str, Any]]
 ) -> str:
+    compact_consensus = {
+        "status": consensus.get("status"),
+        "next_action": consensus.get("next_action"),
+        "agreed_diagnosis": consensus.get("agreed_diagnosis"),
+        "rationale": str(consensus.get("rationale") or "")[:1200],
+    }
     sections = [
         "INCIDENT",
         _incident_block(state),
         "",
         "CONSENSUS",
-        json.dumps(consensus, indent=2, default=str),
+        json.dumps(compact_consensus, indent=2, default=str),
         "",
         "OBSERVATION CATALOGUE",
         _catalogue(observations),
-        "",
-        "LOG INTELLIGENCE (grouped; deterministic)",
-        _log_block(state),
-        "",
-        "HISTORICAL INCIDENT INTELLIGENCE",
-        _history_block(state),
         "",
         "CURRENT FILE CONTENT (repository-relative)",
         json.dumps(state.get("code_context", {}).get("files", {}), indent=2, default=str),

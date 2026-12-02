@@ -13,7 +13,7 @@ from langgraph.graph import END, START, StateGraph
 
 from app.graph.context import RunContext
 from app.graph.state import WarpTraceState
-from app.nodes.apply import apply_patch
+from app.nodes.apply import apply_patch, promote_patch
 from app.nodes.approval import after_approval, approval_gate
 from app.nodes.classify import classify_incident
 from app.nodes.debate.graph import build_debate_graph
@@ -50,7 +50,7 @@ def after_recommend(state: WarpTraceState) -> str:
 
 
 def after_patch(state: WarpTraceState) -> str:
-    return "approval_gate" if (state.get("candidate_patch") or {}).get("diff") else "final_report"
+    return "apply_patch" if (state.get("candidate_patch") or {}).get("diff") else "final_report"
 
 
 def after_apply(state: WarpTraceState) -> str:
@@ -75,10 +75,11 @@ def build_graph(checkpointer: Any = None):
     graph.add_node("recommend", recommend)
     graph.add_node("human_review", human_review)
     graph.add_node("patch_proposal", patch_proposal)
-    graph.add_node("approval_gate", approval_gate)
     graph.add_node("apply_patch", apply_patch)
     graph.add_node("verify", verify)
     graph.add_node("retry_prepare", retry_prepare)
+    graph.add_node("approval_gate", approval_gate)
+    graph.add_node("promote_patch", promote_patch)
     graph.add_node("final_report", final_report)
 
     graph.add_edge(START, "intake")
@@ -97,11 +98,16 @@ def build_graph(checkpointer: Any = None):
 
     graph.add_edge("investigation_debate", "recommend")
     graph.add_conditional_edges("recommend", after_recommend, ["patch_proposal", "final_report"])
-    graph.add_conditional_edges("patch_proposal", after_patch, ["approval_gate", "final_report"])
-    graph.add_conditional_edges("approval_gate", after_approval, ["apply_patch", "final_report"])
+    graph.add_conditional_edges("patch_proposal", after_patch, ["apply_patch", "final_report"])
     graph.add_conditional_edges("apply_patch", after_apply, ["verify", "final_report"])
-    graph.add_conditional_edges("verify", retry_router, ["retry_prepare", "final_report"])
+    graph.add_conditional_edges(
+        "verify",
+        retry_router,
+        ["retry_prepare", "approval_gate", "final_report"],
+    )
     graph.add_edge("retry_prepare", "patch_proposal")
+    graph.add_conditional_edges("approval_gate", after_approval, ["promote_patch", "final_report"])
+    graph.add_edge("promote_patch", "final_report")
     graph.add_edge("final_report", END)
 
     return graph.compile(checkpointer=checkpointer, name="warptrace")

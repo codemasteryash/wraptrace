@@ -70,13 +70,13 @@
   .hint { color: var(--faint); font-size: 11px; }
   label { display: block; margin: 0 0 12px; color: var(--muted); font-size: 12px; }
   label span { display: block; margin-bottom: 5px; letter-spacing: 0.02em; }
-  input, textarea {
+  input, textarea, select {
     width: 100%; border: 1px solid var(--line); border-radius: 6px;
     background: var(--panel-2); color: var(--text); padding: 9px 10px;
     font-family: var(--mono); font-size: 12.5px; line-height: 1.45;
   }
   textarea { resize: vertical; min-height: 132px; }
-  input:focus, textarea:focus { outline: 2px solid var(--accent-dim); outline-offset: 1px; border-color: var(--accent-dim); }
+  input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent-dim); outline-offset: 1px; border-color: var(--accent-dim); }
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   .actions { display: flex; gap: 9px; flex-wrap: wrap; margin-top: 4px; }
   button {
@@ -171,6 +171,16 @@
   table.gates td.fail { color: var(--bad); }
   .dissent { margin: 12px 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; }
   .dissent li { margin-bottom: 4px; }
+  .chat-box { margin-top: 16px; border-top: 1px solid var(--line-soft); padding-top: 14px; }
+  .chat-log {
+    max-height: 28vh; overflow: auto; border: 1px solid var(--line-soft); border-radius: 7px;
+    background: #0b0e12; padding: 10px; display: grid; gap: 8px; margin-bottom: 10px;
+  }
+  .chat-msg { padding: 8px 10px; border-radius: 6px; font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .chat-msg.user { background: #14222e; border: 1px solid #1d364a; color: #e2f2ff; justify-self: end; max-width: 85%; }
+  .chat-msg.assistant { background: #12171d; border: 1px solid var(--line-soft); color: #d3dee9; justify-self: start; max-width: 92%; }
+  .chat-form { display: flex; gap: 8px; }
+  .chat-form input { flex: 1; }
   .hidden { display: none !important; }
   .footnote { color: var(--faint); font-size: 11px; margin-top: 14px; }
   a { color: var(--accent); text-decoration: none; }
@@ -203,22 +213,26 @@
       <span class="hint">one pipeline, two provider modes</span>
     </div>
     <form id="run-form">
-      <label><span>Incident ID</span><input id="incident-id" autocomplete="off" spellcheck="false"></label>
+      <div class="grid2">
+        <label><span>Incident ID</span><input id="incident-id" autocomplete="off" spellcheck="false"></label>
+        <label><span>Tools mode</span><select id="tools-mode"><option value="">Auto (.env)</option><option value="live">live (compile &amp; profile)</option><option value="fixture">fixture (recorded)</option></select></label>
+      </div>
       <label><span>Incident report</span><textarea id="incident-text" spellcheck="false"></textarea></label>
       <div class="grid2">
         <label><span>Repository</span><input id="repo-root" autocomplete="off" spellcheck="false"></label>
-        <label><span>Training command</span><input id="training-command" autocomplete="off" spellcheck="false"></label>
+        <label><span>Training / CUDA command</span><input id="training-command" placeholder="python train.py ... or file.cu" autocomplete="off" spellcheck="false"></label>
       </div>
       <div class="actions">
         <button type="submit" class="primary" id="start">Start run</button>
         <button type="button" class="ghost" id="load-demo">Load demo</button>
+        <button type="button" class="ghost" id="load-cuda">Load vector_add_3D</button>
       </div>
     </form>
 
     <div class="divider"></div>
     <div class="panel-head"><h2>Recent runs</h2><span class="hint" id="run-count"></span></div>
     <ul class="run-list" id="run-list"></ul>
-    <p class="footnote">Runs are investigated in an isolated worktree. The repository is never patched in place.</p>
+    <p class="footnote">Patches are tested on an isolated copy first; the original repository is modified only after you approve the verified comparison.</p>
   </section>
 
   <section class="panel run-panel" aria-labelledby="run-title">
@@ -230,14 +244,15 @@
 
     <div class="approval hidden" id="approval" role="region" aria-label="Patch approval">
       <div class="approval-head">
-        <span class="warn">Human approval required</span>
+        <span class="warn">Verified on copy — approve to apply to real code</span>
         <span class="muted" id="approval-files"></span>
       </div>
+      <div id="approval-comparison" class="muted" style="margin-bottom:8px;"></div>
       <pre class="diff" id="approval-diff" tabindex="0"></pre>
       <p class="muted" id="approval-rationale"></p>
       <div class="actions">
-        <button class="primary" id="approve">Approve and verify</button>
-        <button class="danger" id="reject">Reject</button>
+        <button class="primary" id="approve">Approve and apply to real code</button>
+        <button class="danger" id="reject">Reject (keep real code unchanged)</button>
       </div>
     </div>
 
@@ -247,6 +262,15 @@
     </div>
 
     <div class="report hidden" id="report"></div>
+
+    <div class="chat-box hidden" id="chat-box">
+      <div class="section-label">Chat with agent</div>
+      <div class="chat-log" id="chat-log"></div>
+      <form class="chat-form" id="chat-form">
+        <input id="chat-input" placeholder="Ask about vector_add_3D.cu, nsys/ncu stats, diff, or improvements…" autocomplete="off">
+        <button type="submit" class="primary" id="chat-send">Send</button>
+      </form>
+    </div>
   </section>
 </main>
 
@@ -352,6 +376,11 @@
     $("approval-diff").textContent = request.diff;
     $("approval-files").textContent = (request.changed_existing_files || []).join(", ");
     $("approval-rationale").textContent = request.rationale || "";
+    const comp = request.comparison || {};
+    const ver = request.verification || {};
+    const highlights = comp.highlights || [];
+    const verLine = ver.status ? `Verification: ${ver.status}. ` : "";
+    $("approval-comparison").textContent = verLine + (highlights.length ? highlights.join(" · ") : "No comparison highlights recorded.");
     panel.classList.remove("hidden");
   }
 
@@ -446,6 +475,28 @@
     root.append(actions);
   }
 
+  function renderChat(messages) {
+    const log = $("chat-log");
+    log.textContent = "";
+    for (const msg of messages || []) {
+      const div = document.createElement("div");
+      div.className = "chat-msg " + (msg.role === "user" ? "user" : "assistant");
+      div.textContent = msg.content || "";
+      log.append(div);
+    }
+    log.scrollTop = log.scrollHeight;
+  }
+
+  async function loadChat(runId) {
+    $("chat-box").classList.remove("hidden");
+    try {
+      const data = await api(`/api/runs/${encodeURIComponent(runId)}/chat`);
+      renderChat(data.messages || []);
+    } catch (_) {
+      renderChat([]);
+    }
+  }
+
   function applyStatus(snap) {
     if (!snap) return;
     currentRun = snap.run_id || currentRun;
@@ -454,6 +505,7 @@
     }
     badge(snap.status);
     meta(snap);
+    if (currentRun) $("chat-box").classList.remove("hidden");
     if (snap.approval_request) showApproval(snap.approval_request);
     else if (snap.status !== "awaiting_approval") $("approval").classList.add("hidden");
     if (snap.final_report) renderReport(snap.final_report);
@@ -466,6 +518,7 @@
     clearTimeline();
     $("report").classList.add("hidden");
     $("approval").classList.add("hidden");
+    loadChat(runId);
     badge("running");
     $("run-meta").textContent = `${runId}  ·  connecting…`;
 
@@ -496,6 +549,7 @@
         clearTimeline();
         addEvent({ node: "report", message: "loaded from artifacts (process no longer holds this run)" });
         if (snap.final_report) renderReport(snap.final_report);
+        loadChat(runId);
       } else {
         attach(runId);
       }
@@ -536,6 +590,15 @@
     $("incident-text").value = demo.text || "";
     $("repo-root").value = demo.repo_root || "";
     $("training-command").value = demo.training_command || "";
+    $("tools-mode").value = "fixture";
+  }
+
+  function loadCuda() {
+    $("incident-id").value = "";
+    $("incident-text").value = "Analyze vector_add_3D.cu using nsys/ncu, identify 3D indexing or memory bottlenecks vs 1D, propose an optimization patch on an isolated copy, benchmark the improvement, and ask before editing the real file.";
+    $("repo-root").value = "live_tests/vector_add_3d";
+    $("training-command").value = "vector_add_3D.cu";
+    $("tools-mode").value = "live";
   }
 
   async function decide(approved) {
@@ -571,6 +634,7 @@
         text: $("incident-text").value,
         repo_root: $("repo-root").value.trim() || undefined,
         training_command: $("training-command").value.trim() || undefined,
+        tools_mode: $("tools-mode").value || undefined,
       };
       const snap = await api("/api/runs", { method: "POST", body: JSON.stringify(payload) });
       attach(snap.run_id);
@@ -583,8 +647,38 @@
   });
 
   $("load-demo").addEventListener("click", () => loadDemo().catch((error) => addEvent({ node: "error", message: error.message })));
+  $("load-cuda").addEventListener("click", () => loadCuda());
   $("approve").addEventListener("click", () => decide(true));
   $("reject").addEventListener("click", () => decide(false));
+
+  $("chat-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!currentRun) return;
+    const input = $("chat-input");
+    const msg = input.value.trim();
+    if (!msg) return;
+    const btn = $("chat-send");
+    btn.disabled = true;
+    btn.textContent = "Working…";
+    input.value = "";
+    try {
+      const res = await api(`/api/runs/${encodeURIComponent(currentRun)}/chat`, {
+        method: "POST",
+        body: JSON.stringify({ message: msg }),
+      });
+      renderChat(res.messages || []);
+      if (res.spawned_run_id) {
+        await openRun(res.spawned_run_id);
+        refreshRuns();
+      }
+    } catch (error) {
+      addEvent({ node: "error", message: error.message });
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Send";
+      input.focus();
+    }
+  });
 
   (async function boot() {
     try {

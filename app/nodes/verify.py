@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import json
+import sys
 from pathlib import Path
 from typing import Any
 
 from langgraph.runtime import Runtime
 
+from app.evidence.profile_db import ProfileDatabase, compute_profile_comparison
 from app.graph.context import RunContext
 from app.graph.state import WarpTraceState
 from app.nodes.common import add_evidence, evidence_snapshot
+from app.tools.cuda_runner import detect_cuda_target
+from app.tools.nsight import profile_nsight_pair
+from app.tools.policy import PathPolicy
 from app.verification.verifier import run_verification
 
 _WEIGHT = {
@@ -49,6 +55,21 @@ _REPAIR_INSTRUCTIONS = {
 }
 
 
+def _baseline_metrics(ctx: RunContext, state: WarpTraceState) -> dict[str, Any]:
+    current = (state.get("reproduction_result") or {}).get("metrics")
+    if isinstance(current, dict) and current:
+        return current
+    path = ctx.repo_root / "runs" / "baseline" / "metrics.json"
+    if path.is_file():
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(payload, dict):
+                return payload
+        except json.JSONDecodeError:
+            pass
+    return {}
+
+
 def verify(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any]:
     ctx = runtime.context
     worktree = state.get("worktree_id")
@@ -66,7 +87,8 @@ def verify(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any
             "current_node": "verify",
         }
 
-    result = run_verification(ctx, Path(worktree), state)
+    worktree_path = Path(worktree)
+    result = run_verification(ctx, worktree_path, state)
 
     for gate in result.gates:
         add_evidence(
@@ -82,6 +104,64 @@ def verify(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any
             source_mode=gate.source_mode,
         )
 
+    patched_nsight: dict[str, Any] = {
+        "nsys": {"status": "unavailable", "tool": "nsys", "phase": "patched", "reason": "disabled"},
+        "ncu": {"status": "unavailable", "tool": "ncu", "phase": "patched", "reason": "disabled"},
+    }
+    if ctx.settings.enable_nsight_profiling and result.status != "REJECT":
+        target_argv: list[str] | None = None
+        cuda_source = detect_cuda_target(
+            worktree_path,
+            training_command=state.get("training_command"),
+            existing_script_paths=state.get("existing_script_paths"),
+        )
+        if cuda_source is not None:
+            ext = ".exe" if sys.platform == "win32" else ""
+            patched_bin = Path(ctx.artifacts.path_for(f"{ctx.run_id}/bin/patched{ext}"))
+            if patched_bin.is_file():
+                target_argv = [str(patched_bin)]
+
+        patched_nsight = profile_nsight_pair(
+            run_id=ctx.run_id,
+            phase="patched",
+            cwd=worktree_path,
+            command=state.get("training_command"),
+            policy=PathPolicy(worktree_path),
+            artifacts=ctx.artifacts,
+            settings=ctx.settings,
+            mode=ctx.modes.tools,
+            target_argv=target_argv,
+        )
+
+    before_metrics = _baseline_metrics(ctx, state)
+    after_metrics = dict(result.patched_metrics or {})
+    comparison = compute_profile_comparison(
+        before_metrics,
+        after_metrics,
+        before_nsight=state.get("current_nsight"),
+        after_nsight=patched_nsight,
+    )
+
+    profile_db = ProfileDatabase(ctx.settings.profile_db)
+    patched_profile_id = profile_db.record_profile(
+        run_id=ctx.run_id,
+        phase="patched",
+        repo_root=ctx.repo_root,
+        target_sha=state.get("target_sha"),
+        command=state.get("training_command"),
+        source_mode=ctx.modes.tools.value,
+        metrics=after_metrics,
+        nsys=patched_nsight["nsys"],
+        ncu=patched_nsight["ncu"],
+    )
+    profile_db.record_comparison(
+        run_id=ctx.run_id,
+        baseline_profile_id=state.get("current_profile_id"),
+        patched_profile_id=patched_profile_id,
+        verdict=result.status,
+        comparison=comparison,
+    )
+
     artifact = ctx.artifacts.write_json(ctx.run_id, "verification.json", result.model_dump())
 
     ctx.emit(
@@ -89,10 +169,15 @@ def verify(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any
         f"verdict {result.status} ({len(result.failed_gates)} failed gate(s))",
         status=result.status,
         blocked_by_fixture=result.blocked_by_fixture,
+        patched_profile_id=patched_profile_id,
+        highlights=comparison.get("highlights", []),
     )
 
     return {
         "verification_result": {**result.model_dump(), "artifact_path": artifact},
+        "patched_nsight": patched_nsight,
+        "patched_profile_id": patched_profile_id,
+        "profile_comparison": comparison,
         "run_status": result.status.lower(),
         "current_node": "verify",
         **evidence_snapshot(ctx),
@@ -101,7 +186,10 @@ def verify(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any
 
 def retry_router(state: WarpTraceState, runtime: Runtime[RunContext]) -> str:
     result = state.get("verification_result") or {}
-    if result.get("status") != "REJECT":
+    status = result.get("status")
+    if status != "REJECT":
+        if status in {"PASS", "INCONCLUSIVE"} and (state.get("candidate_patch") or {}).get("diff"):
+            return "approval_gate"
         return "final_report"
 
     category = str(result.get("failure_category") or "UNKNOWN")

@@ -15,6 +15,7 @@ from app.graph.state import WarpTraceState
 from app.models.schemas import IncidentType, RoutingTarget, SpecialistResult
 from app.nodes.common import add_evidence, evidence_snapshot
 from app.sie_requests import classification_request
+from app.tools.cuda_runner import detect_cuda_target
 
 ROUTING: dict[str, list[RoutingTarget]] = {
     "THROUGHPUT_REGRESSION": [
@@ -96,6 +97,16 @@ def classify_incident(state: WarpTraceState, runtime: Runtime[RunContext]) -> di
 
     incident_type, confidence = _top_classification(response)
     needs_human = incident_type == "UNKNOWN" or confidence < 0.4
+    raw_label, raw_confidence = incident_type, confidence
+    cuda_fallback = False
+    if needs_human and detect_cuda_target(
+        ctx.repo_root,
+        training_command=state.get("training_command"),
+        existing_script_paths=state.get("existing_script_paths"),
+    ):
+        incident_type = "THROUGHPUT_REGRESSION"
+        needs_human = False
+        cuda_fallback = True
 
     extracted = state.get("extracted_fields") or {}
     suspected = []
@@ -113,15 +124,13 @@ def classify_incident(state: WarpTraceState, runtime: Runtime[RunContext]) -> di
         model_id=request["model"],
     )
 
+    note = " (routed via CUDA target)" if cuda_fallback else (" (human review required)" if needs_human else "")
     add_evidence(
         ctx,
         key="sie.classification",
         kind="specialist",
         source=request["model"],
-        summary=(
-            f"SIE classified {incident_type} at {decision.confidence:.2f} confidence"
-            + (" (human review required)" if needs_human else "")
-        ),
+        summary=f"SIE classified {raw_label} at {raw_confidence:.2f} confidence{note}",
         weight_class="extraction",
         detail=decision.model_dump(),
         trusted=confidence >= 0.4,

@@ -250,3 +250,39 @@ def test_near_miss_model_labels_are_normalised() -> None:
     turn = ConsensusTurn(status="qualified_consensus", next_action="propose-patch")
     assert turn.status == "QUALIFIED_CONSENSUS"
     assert turn.next_action == "PROPOSE_PATCH"
+
+
+def test_turn_models_coerce_null_collections_and_safe_tool_catches_errors() -> None:
+    from langchain_core.tools import StructuredTool
+
+    from app.nodes.debate.specialist import _safe_tool
+    from app.nodes.debate.turns import ConsensusTurn, SpecialistTurn
+    from app.tools.policy import PolicyViolation
+
+    turn = ConsensusTurn(
+        status="CONSENSUS",
+        next_action="PROPOSE_PATCH",
+        experiment_overrides=None,  # type: ignore[arg-type]
+        missing_evidence=None,  # type: ignore[arg-type]
+    )
+    assert turn.experiment_overrides == {}
+    assert turn.missing_evidence == []
+
+    st = SpecialistTurn(
+        hypotheses=None,  # type: ignore[arg-type]
+        requested_evidence=None,  # type: ignore[arg-type]
+        proposed_next_actions=None,  # type: ignore[arg-type]
+    )
+    assert st.hypotheses == []
+    assert st.requested_evidence == []
+    assert st.proposed_next_actions == []
+
+    def _boom(path: str) -> str:
+        raise PolicyViolation(f"blocked: {path}")
+
+    wrapped = _safe_tool(
+        StructuredTool.from_function(func=_boom, name="read_repository_file", description="Read")
+    )
+    out = wrapped.invoke({"path": "C:/outside.cu"})
+    assert out["status"] == "error"
+    assert "PolicyViolation" in out["reason"]

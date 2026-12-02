@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
@@ -34,12 +34,17 @@ class IncidentBody(BaseModel):
     training_command: str | None = None
     log_path: str | None = None
     log_dir: str | None = None
+    tools_mode: Literal["live", "fixture"] | None = None
 
 
 class ApprovalBody(BaseModel):
     approved: bool
     approver: str = Field(min_length=1, max_length=120)
     comment: str = Field(default="", max_length=2000)
+
+
+class ChatBody(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -208,6 +213,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except RunConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return session.snapshot()
+
+    @app.get("/api/runs/{run_id}/chat")
+    def get_chat(run_id: str, request: Request) -> dict[str, Any]:
+        try:
+            messages = manager(request).get_chat(run_id)
+        except RunNotFound as exc:
+            raise HTTPException(status_code=404, detail=f"run {run_id} not found") from exc
+        return {"run_id": run_id, "messages": messages}
+
+    @app.post("/api/runs/{run_id}/chat")
+    def post_chat(run_id: str, body: ChatBody, request: Request) -> dict[str, Any]:
+        try:
+            return manager(request).chat(run_id, body.message)
+        except RunNotFound as exc:
+            raise HTTPException(status_code=404, detail=f"run {run_id} not found") from exc
 
     return app
 

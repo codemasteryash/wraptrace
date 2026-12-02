@@ -18,7 +18,10 @@ from pathlib import Path
 from typing import Any
 
 from app.config.providers import LayerMode
+from app.evidence.profile_db import ProfileDatabase
 from app.models.errors import FixtureMiss
+from app.tools.cuda_runner import compile_cuda_source, detect_cuda_target, run_cuda_binary
+from app.tools.nsight import profile_nsight_pair
 from app.tools.registry import ToolDeps, ToolRegistry
 
 GPU_AGENT = "gpu_specialist"
@@ -143,12 +146,68 @@ def register_gpu_tools(registry: ToolRegistry, deps: ToolDeps) -> None:
         }
 
     def run_training_benchmark(run_id: str, max_steps: int = 5) -> dict[str, Any]:
-        """Run the configured training command for a bounded number of steps."""
+        """Run the configured training command or standalone CUDA source."""
         if deps.tools_mode is LayerMode.FIXTURE:
             payload = _load_fixture(deps, run_id, "benchmark.json")
             payload["status"] = "ok"
             payload["source"] = "fixture"
             return payload
+
+        cuda_source = detect_cuda_target(
+            deps.repo_root,
+            training_command=deps.training_command,
+        )
+        if cuda_source is not None:
+            deps.policy.require_existing(cuda_source)
+            ext = ".exe" if sys.platform == "win32" else ""
+            out_bin = Path(deps.artifacts.path_for(f"{run_id}/bin/current{ext}"))
+            compiled = compile_cuda_source(
+                cuda_source,
+                out_bin,
+                cwd=deps.repo_root,
+                timeout_s=deps.settings.verifier_timeout_s,
+            )
+            if not compiled.get("ok"):
+                return {
+                    "status": "failed",
+                    "run_id": run_id,
+                    "exit_code": compiled.get("returncode", -1),
+                    "metrics": None,
+                    "cuda_source": cuda_source,
+                    "stdout_tail": compiled.get("stdout", "")[-2000:],
+                    "stderr_tail": compiled.get("stderr", "")[-2000:],
+                    "reason": compiled.get("reason", "nvcc compilation failed"),
+                    "source": "nvcc",
+                }
+            ran = run_cuda_binary(
+                Path(compiled["binary_path"]),
+                cwd=deps.repo_root,
+                timeout_s=deps.settings.verifier_timeout_s,
+            )
+            cuda_metrics = ran.get("metrics")
+            cuda_artifact_path = (
+                deps.artifacts.write_json(run_id, "metrics.json", cuda_metrics)
+                if isinstance(cuda_metrics, dict)
+                else None
+            )
+            if isinstance(cuda_metrics, dict):
+                latest_path = deps.repo_root / "runs" / "latest" / "metrics.json"
+                latest_path.parent.mkdir(parents=True, exist_ok=True)
+                latest_path.write_text(json.dumps(cuda_metrics, indent=2), encoding="utf-8")
+            return {
+                "status": ran.get("status", "failed"),
+                "run_id": run_id,
+                "exit_code": ran.get("exit_code", -1),
+                "elapsed_s": ran.get("elapsed_s", 0.0),
+                "metrics": cuda_metrics,
+                "artifact_path": cuda_artifact_path,
+                "cuda_source": cuda_source,
+                "binary_path": compiled["binary_path"],
+                "stdout_tail": ran.get("stdout", "")[-2000:],
+                "stderr_tail": ran.get("stderr", "")[-2000:],
+                "reason": ran.get("reason"),
+                "source": "cuda-binary",
+            }
 
         if not deps.training_command:
             return {"status": "unavailable", "reason": "no training command was supplied for this run"}
@@ -302,6 +361,69 @@ def register_gpu_tools(registry: ToolRegistry, deps: ToolDeps) -> None:
             "source": "subprocess",
         }
 
+    def run_nsight_profiling(run_id: str, phase: str = "current") -> dict[str, Any]:
+        """Run Nsight Systems (nsys) and Nsight Compute (ncu) on the repository command."""
+        target_argv: list[str] | None = None
+        if deps.tools_mode is LayerMode.LIVE:
+            cuda_source = detect_cuda_target(
+                deps.repo_root,
+                training_command=deps.training_command,
+            )
+            if cuda_source is not None:
+                ext = ".exe" if sys.platform == "win32" else ""
+                bin_path = Path(deps.artifacts.path_for(f"{run_id}/bin/{phase}{ext}"))
+                if not bin_path.is_file():
+                    compiled = compile_cuda_source(
+                        cuda_source,
+                        bin_path,
+                        cwd=deps.repo_root,
+                        timeout_s=deps.settings.verifier_timeout_s,
+                    )
+                    if compiled.get("ok") and compiled.get("binary_path"):
+                        bin_path = Path(compiled["binary_path"])
+                if bin_path.is_file():
+                    target_argv = [str(bin_path)]
+
+        pair = profile_nsight_pair(
+            run_id=run_id,
+            phase=phase,
+            cwd=deps.repo_root,
+            command=deps.training_command,
+            policy=deps.policy,
+            artifacts=deps.artifacts,
+            settings=deps.settings,
+            mode=deps.tools_mode,
+            target_argv=target_argv,
+        )
+        ok = pair["nsys"].get("status") == "ok" or pair["ncu"].get("status") == "ok"
+        return {
+            "status": "ok" if ok else "unavailable",
+            "run_id": run_id,
+            "phase": phase,
+            "nsys": pair["nsys"],
+            "ncu": pair["ncu"],
+            "reason": (
+                None
+                if ok
+                else f"nsys: {pair['nsys'].get('reason')}; ncu: {pair['ncu'].get('reason')}"
+            ),
+            "source": deps.tools_mode.value,
+        }
+
+    def query_profile_history(limit: int = 5) -> dict[str, Any]:
+        """Read recent profiling runs (metrics, nsys, ncu) from the SQL profile database."""
+        db = ProfileDatabase(deps.settings.profile_db)
+        rows = db.latest_profiles(repo_root=deps.repo_root, limit=max(1, min(limit, 20)))
+        if not rows:
+            rows = db.latest_profiles(limit=max(1, min(limit, 20)))
+        return {
+            "status": "ok" if rows else "unavailable",
+            "count": len(rows),
+            "profiles": rows,
+            "reason": None if rows else "no prior profiling runs are stored in the SQL database",
+            "source": "sqlite",
+        }
+
     registry.add(
         name="collect_gpu_telemetry",
         description="Collect current GPU utilisation, memory and temperature.",
@@ -313,6 +435,20 @@ def register_gpu_tools(registry: ToolRegistry, deps: ToolDeps) -> None:
         name="capture_profiler_trace",
         description="Sample GPU utilisation over a short window and report idle periods.",
         fn=capture_profiler_trace,
+        permission_level=1,
+        agents=(GPU_AGENT,),
+    )
+    registry.add(
+        name="run_nsight_profiling",
+        description="Profile the configured workload with Nsight Systems (nsys) and Nsight Compute (ncu).",
+        fn=run_nsight_profiling,
+        permission_level=1,
+        agents=(GPU_AGENT,),
+    )
+    registry.add(
+        name="query_profile_history",
+        description="Query prior nsys, ncu, and benchmark records from the SQL profile database.",
+        fn=query_profile_history,
         permission_level=1,
         agents=(GPU_AGENT,),
     )

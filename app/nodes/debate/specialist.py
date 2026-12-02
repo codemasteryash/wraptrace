@@ -19,6 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.prebuilt import create_react_agent
 from langgraph.runtime import Runtime
 
@@ -225,6 +226,27 @@ def validate_response_drafts(
     return responses, errors
 
 
+def _safe_tool(tool: BaseTool) -> BaseTool:
+    """Wrap a tool so policy/fixture errors become structured tool results for the LLM."""
+
+    def _call(**kwargs: Any) -> Any:
+        try:
+            return tool.invoke(kwargs)
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "status": "error",
+                "tool": tool.name,
+                "reason": f"{type(exc).__name__}: {exc}",
+            }
+
+    return StructuredTool.from_function(
+        func=_call,
+        name=tool.name,
+        description=tool.description,
+        args_schema=tool.args_schema,
+    )
+
+
 def run_specialist(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any]:
     """Round-one investigation. Rounds after the first use the two split turns."""
     ctx = runtime.context
@@ -260,7 +282,7 @@ def run_specialist(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[
 
     model = ctx.llm.for_role(role)
     model_name = str(getattr(model, "_llm_type", "unknown"))
-    tools = ctx.tools.for_agent(role)
+    tools = [_safe_tool(tool) for tool in ctx.tools.for_agent(role)]
     system = specialist_system(role)
     user = specialist_user(
         role=role,

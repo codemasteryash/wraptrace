@@ -14,6 +14,7 @@ from langgraph.runtime import Runtime
 from app.graph.context import RunContext
 from app.graph.state import WarpTraceState
 from app.nodes.common import call_tool, evidence_snapshot, record_tool_result
+from app.tools.cuda_runner import detect_cuda_target
 
 
 def gpu_diagnostics(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any]:
@@ -82,6 +83,8 @@ def source_inspection(state: WarpTraceState, runtime: Runtime[RunContext]) -> di
     files: dict[str, Any] = {}
     inspected: list[dict[str, Any]] = []
     for candidate in config_candidates:
+        if not (ctx.repo_root / candidate).is_file():
+            continue
         try:
             payload = call_tool(ctx, "inspect_existing_script", path=candidate)
         except Exception:  # noqa: BLE001
@@ -92,6 +95,28 @@ def source_inspection(state: WarpTraceState, runtime: Runtime[RunContext]) -> di
             inspected.append(payload)
             record_tool_result(ctx, "inspect_existing_script", payload)
             break
+
+    extra_candidates: list[str] = list(state.get("existing_script_paths") or [])
+    cuda_target = detect_cuda_target(
+        ctx.repo_root,
+        training_command=state.get("training_command"),
+        existing_script_paths=extra_candidates,
+    )
+    if cuda_target and cuda_target not in extra_candidates:
+        extra_candidates.insert(0, cuda_target)
+
+    for candidate in extra_candidates[:3]:
+        if candidate in files:
+            continue
+        try:
+            payload = call_tool(ctx, "inspect_existing_script", path=candidate)
+        except Exception:  # noqa: BLE001
+            continue
+        payload.pop("_event", None)
+        if payload.get("status") == "ok":
+            files[candidate] = payload.get("content", "")
+            inspected.append(payload)
+            record_tool_result(ctx, "inspect_existing_script", payload)
 
     code_context = {
         "history": history,

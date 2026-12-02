@@ -18,6 +18,7 @@ import json
 import platform
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -150,14 +151,17 @@ class RunMetrics:
     counters: dict[str, int] = field(default_factory=dict)
     values: dict[str, float] = field(default_factory=dict)
     started_at: float = field(default_factory=time.monotonic)
+    _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
 
     def increment(self, name: str, value: int = 1, **labels: Any) -> None:
         key = self._key(name, labels)
-        self.counters[key] = self.counters.get(key, 0) + value
+        with self._lock:
+            self.counters[key] = self.counters.get(key, 0) + value
 
     def observe(self, name: str, value: float, **labels: Any) -> None:
         key = self._key(name, labels)
-        self.values[key] = round(float(value), 4)
+        with self._lock:
+            self.values[key] = round(float(value), 4)
 
     @staticmethod
     def _key(name: str, labels: dict[str, Any]) -> str:
@@ -167,11 +171,12 @@ class RunMetrics:
         return f"{name}{{{rendered}}}"
 
     def snapshot(self) -> dict[str, Any]:
-        return {
-            "counters": dict(sorted(self.counters.items())),
-            "values": dict(sorted(self.values.items())),
-            "elapsed_s": round(time.monotonic() - self.started_at, 3),
-        }
+        with self._lock:
+            return {
+                "counters": dict(sorted(self.counters.items())),
+                "values": dict(sorted(self.values.items())),
+                "elapsed_s": round(time.monotonic() - self.started_at, 3),
+            }
 
 
 class EventLog:

@@ -119,6 +119,9 @@ class WarpTraceState(TypedDict, total=False):
     training_observations: list[dict[str, Any]]
     code_context: dict[str, Any]
     suspect_commits: list[dict[str, Any]]
+    current_nsight: dict[str, Any]
+    current_profile_id: str | None
+    historical_profile_runs: list[dict[str, Any]]
 
     # --- Log intelligence (append-only extension) ------------------------
     log_dir: str | None
@@ -172,6 +175,11 @@ class WarpTraceState(TypedDict, total=False):
     worktree_id: str | None
     applied_patch_ref: str | None
     verification_result: dict[str, Any] | None
+    patched_nsight: dict[str, Any]
+    patched_profile_id: str | None
+    profile_comparison: dict[str, Any]
+    promoted_to_repo: bool
+    promotion_result: dict[str, Any]
     retry_decision: str | None
     retry_context: dict[str, Any] | None
     repair_attempt: int
