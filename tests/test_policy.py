@@ -82,6 +82,8 @@ def test_symlink_escape_is_rejected(repo: Path, tmp_path: Path) -> None:
         "python3 train.py --lr=0.001",
         "python.exe train.py",
         "python ./train.py --seed 7",
+        "vector_add_3D.cu",
+        "nvcc csrc/kernel.cu -O2",
     ],
 )
 def test_allowlisted_python_commands_are_accepted(command: str) -> None:

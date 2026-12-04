@@ -12,9 +12,11 @@ from typing import Any
 
 from langgraph.runtime import Runtime
 
+from app.evidence.profile_db import ProfileDatabase
 from app.graph.context import RunContext
 from app.graph.state import WarpTraceState
 from app.nodes.common import add_evidence, call_tool, evidence_snapshot, record_tool_result
+from app.tools.nsight import profile_nsight_pair
 
 
 def _load_baseline(ctx: RunContext) -> dict[str, Any] | None:
@@ -77,6 +79,72 @@ def reproduce_incident(state: WarpTraceState, runtime: Runtime[RunContext]) -> d
                 "baseline_loader_wait_ms": baseline.get("dataloader_wait_ms"),
             }
 
+    nsight_pair: dict[str, Any] = {
+        "nsys": {"status": "unavailable", "tool": "nsys", "phase": "current", "reason": "disabled"},
+        "ncu": {"status": "unavailable", "tool": "ncu", "phase": "current", "reason": "disabled"},
+    }
+    if ctx.settings.enable_nsight_profiling:
+        binary_path = result.get("binary_path")
+        nsight_pair = profile_nsight_pair(
+            run_id=ctx.run_id,
+            phase="current",
+            cwd=ctx.repo_root,
+            command=state.get("training_command"),
+            policy=ctx.policy,
+            artifacts=ctx.artifacts,
+            settings=ctx.settings,
+            mode=ctx.modes.tools,
+            target_argv=[str(binary_path)] if binary_path else None,
+        )
+        for tool_name in ("nsys", "ncu"):
+            entry = nsight_pair[tool_name]
+            ok = entry.get("status") == "ok"
+            if ok:
+                summary_text = (
+                    f"{tool_name} (current): "
+                    f"{len((entry.get('summary') or {}).get('top_kernels') or (entry.get('summary') or {}).get('kernels') or [])} kernel(s)"
+                )
+            else:
+                reason = str(entry.get("reason") or entry.get("status") or "unavailable")
+                if "ERR_NVGPUCTRPERM" in reason:
+                    reason = "ERR_NVGPUCTRPERM (GPU performance counters require elevated/admin permission)"
+                else:
+                    reason = reason.splitlines()[0][:180]
+                summary_text = f"{tool_name} unavailable ({reason})"
+            add_evidence(
+                ctx,
+                key=f"gpu.{tool_name}",
+                kind="gpu",
+                source=tool_name,
+                summary=summary_text,
+                weight_class="measurement" if ok else "assertion",
+                detail=entry,
+                artifact_path=entry.get("artifact_path"),
+                trusted=ok,
+                source_mode=ctx.modes.tools,
+            )
+
+    profile_db = ProfileDatabase(ctx.settings.profile_db)
+    prior_profiles = profile_db.latest_profiles(
+        repo_root=ctx.repo_root,
+        exclude_run_id=ctx.run_id,
+        limit=5,
+    )
+    if not prior_profiles:
+        prior_profiles = profile_db.latest_profiles(exclude_run_id=ctx.run_id, limit=5)
+
+    current_profile_id = profile_db.record_profile(
+        run_id=ctx.run_id,
+        phase="current",
+        repo_root=ctx.repo_root,
+        target_sha=state.get("target_sha"),
+        command=state.get("training_command"),
+        source_mode=ctx.modes.tools.value,
+        metrics=current or {},
+        nsys=nsight_pair["nsys"],
+        ncu=nsight_pair["ncu"],
+    )
+
     reproduction = {
         "status": result.get("status", "unknown"),
         "run_id": ctx.run_id,
@@ -84,6 +152,7 @@ def reproduce_incident(state: WarpTraceState, runtime: Runtime[RunContext]) -> d
         "comparison": comparison,
         "source_mode": ctx.modes.tools.value,
         "reason": result.get("reason"),
+        "profile_id": current_profile_id,
     }
 
     ctx.emit(
@@ -94,10 +163,16 @@ def reproduce_incident(state: WarpTraceState, runtime: Runtime[RunContext]) -> d
             else f"reproduction {reproduction['status']}"
         ),
         comparison=comparison,
+        profile_id=current_profile_id,
+        nsys=nsight_pair["nsys"].get("status"),
+        ncu=nsight_pair["ncu"].get("status"),
     )
 
     return {
         "reproduction_result": reproduction,
+        "current_nsight": nsight_pair,
+        "current_profile_id": current_profile_id,
+        "historical_profile_runs": prior_profiles,
         **evidence_snapshot(ctx),
     }
 

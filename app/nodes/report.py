@@ -25,6 +25,9 @@ from app.reporting.markdown import render_markdown
 
 
 def _run_status(state: WarpTraceState) -> str:
+    verification = state.get("verification_result") or {}
+    if verification.get("status") == "INCONCLUSIVE":
+        return "inconclusive"
     lifecycle = state.get("patch_lifecycle_state")
     if lifecycle == "PROMOTED":
         return "completed"
@@ -253,6 +256,15 @@ def final_report(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[st
             "promotion": state.get("promotion_result")
             or {"status": "not_attempted"},
             "validation": state.get("patch_validation", {}),
+            "promoted_to_repo": bool(state.get("promoted_to_repo")),
+        },
+        "profiling": {
+            "current_profile_id": state.get("current_profile_id"),
+            "patched_profile_id": state.get("patched_profile_id"),
+            "current_nsight": state.get("current_nsight", {}),
+            "patched_nsight": state.get("patched_nsight", {}),
+            "comparison": state.get("profile_comparison", {}),
+            "historical_profile_runs": state.get("historical_profile_runs", []),
         },
         "verification": verification,
         "recommendations": state.get("recommendations", []),

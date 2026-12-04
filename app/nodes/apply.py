@@ -20,6 +20,7 @@ from app.evidence.patch_lifecycle import (
 from app.graph.context import RunContext
 from app.graph.state import WarpTraceState
 from app.nodes.common import add_evidence, evidence_snapshot
+from app.nodes.promote import promote_patch
 from app.tools.patch_ops import (
     PatchOperationError,
     apply_diff_strict,
@@ -131,9 +132,14 @@ def apply_patch(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str
 
     snapshot = repository_snapshot(ctx.repo_root, touched)
     _ensure_candidate(ctx, patch, state, snapshot)
-    stale = repository_is_stale(state.get("candidate_repo_snapshot"), snapshot)
-    if stale:
-        return _reject(ctx, worktree=None, validation=validation, message=stale)
+    candidate = _store(ctx).get(ctx.run_id) or {}
+    candidate_snapshot = state.get("candidate_repo_snapshot") or (
+        candidate.get("details") or {}
+    ).get("repo_snapshot")
+    if candidate_snapshot:
+        stale = repository_is_stale(candidate_snapshot, snapshot)
+        if stale:
+            return _reject(ctx, worktree=None, validation=validation, message=stale)
 
     diff_ref = ctx.artifacts.write_text(ctx.run_id, "patch.diff", diff)
     diff_path = Path(ctx.artifacts.path_for(diff_ref))
@@ -204,4 +210,4 @@ def apply_patch(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str
     }
 
 
-__all__ = ["apply_patch"]
+__all__ = ["apply_patch", "promote_patch"]

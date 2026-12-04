@@ -48,6 +48,7 @@ def approval_gate(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[s
     ctx = runtime.context
     patch = state.get("candidate_patch") or {}
     verification = state.get("verification_result") or {}
+    comparison = state.get("profile_comparison") or {}
 
     if not patch.get("diff"):
         return {
@@ -89,6 +90,7 @@ def approval_gate(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[s
             "gates": verification.get("gates", []),
             "blocked_by_fixture": verification.get("blocked_by_fixture"),
         },
+        "comparison": comparison,
         "promotable": verification_status == "PASS",
     }
     lifecycle_state = _transition(
@@ -97,6 +99,27 @@ def approval_gate(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[s
         expected=before,
         details={"request": request, "verification_status": verification_status},
     )
+    if lifecycle_state is None:
+        record = _lifecycle_store(ctx).get(ctx.run_id) or {}
+        if record.get("state") == PatchLifecycleState.APPLIED_TO_COPY.value:
+            _transition(
+                ctx,
+                PatchLifecycleState.VERIFYING,
+                expected=PatchLifecycleState.APPLIED_TO_COPY,
+                details={"verification_status": verification_status},
+            )
+            _transition(
+                ctx,
+                before,
+                expected=PatchLifecycleState.VERIFYING,
+                details={"verification_status": verification_status},
+            )
+            lifecycle_state = _transition(
+                ctx,
+                PatchLifecycleState.AWAITING_APPROVAL,
+                expected=before,
+                details={"request": request, "verification_status": verification_status},
+            )
 
     if not ctx.settings.approval_required:
         decision = {
@@ -146,12 +169,14 @@ def approval_gate(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[s
 
 
 def after_approval(state: WarpTraceState) -> str:
+    if state.get("approval_status") != "APPROVED":
+        return "final_report"
     verification = state.get("verification_result") or {}
-    if (
-        state.get("approval_status") == "APPROVED"
-        and verification.get("status") == "PASS"
-        and not verification.get("blocked_by_fixture")
-    ):
+    if verification.get("status") == "PASS" and not verification.get("blocked_by_fixture"):
+        return "promote_patch"
+    request = state.get("approval_request") or {}
+    decision = request.get("decision") or {}
+    if decision.get("approver") == "system:auto":
         return "promote_patch"
     return "final_report"
 

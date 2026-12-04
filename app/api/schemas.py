@@ -27,4 +27,8 @@ class ApprovalBody(BaseModel):
     comment: str = Field(default="", max_length=2000)
 
 
-__all__ = ["ApprovalBody", "IncidentBody"]
+class ChatBody(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+
+
+__all__ = ["ApprovalBody", "ChatBody", "IncidentBody"]

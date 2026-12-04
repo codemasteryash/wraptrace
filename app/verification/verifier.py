@@ -26,6 +26,7 @@ import yaml
 from app.config.providers import LayerMode
 from app.graph.context import RunContext
 from app.models.schemas import GateResult, Verdict, VerificationResult
+from app.tools.cuda_runner import compile_cuda_source, detect_cuda_target, run_cuda_binary
 
 
 def _load_json(path: Path) -> dict[str, Any] | None:
@@ -157,8 +158,43 @@ def _aggregate_trials(trials: list[dict[str, Any]]) -> dict[str, Any] | None:
     return aggregate
 
 
+def _cuda_trials(
+    ctx: RunContext,
+    worktree: Path,
+    cuda_binary: Path,
+) -> tuple[list[dict[str, Any]] | None, LayerMode, str, str | None]:
+    repeats = max(1, ctx.settings.performance_repeats)
+    warmup_runs = 1 if ctx.settings.performance_warmup_steps > 0 else 0
+    for _ in range(warmup_runs):
+        warm = run_cuda_binary(cuda_binary, cwd=worktree, timeout_s=ctx.settings.verifier_timeout_s)
+        if warm.get("status") != "ok":
+            return None, LayerMode.LIVE, f"CUDA warm-up failed: {warm.get('reason') or warm.get('stderr')}", None
+
+    trials: list[dict[str, Any]] = []
+    first_ref: str | None = None
+    for index in range(repeats):
+        ran = run_cuda_binary(cuda_binary, cwd=worktree, timeout_s=ctx.settings.verifier_timeout_s)
+        if ran.get("status") != "ok" or not isinstance(ran.get("metrics"), dict):
+            return (
+                None,
+                LayerMode.LIVE,
+                f"CUDA trial {index + 1} failed: {ran.get('reason') or ran.get('stderr')}",
+                None,
+            )
+        ref = ctx.artifacts.write_json(ctx.run_id, f"verify_trial_{index + 1}.json", ran["metrics"])
+        if first_ref is None:
+            first_ref = ref
+        trials.append(ran["metrics"])
+
+    detail = f"{len(trials)} CUDA binary trial(s) after {warmup_runs} warm-up run(s)"
+    return trials, LayerMode.LIVE, detail, first_ref
+
+
 def _patched_trials(
-    ctx: RunContext, worktree: Path
+    ctx: RunContext,
+    worktree: Path,
+    *,
+    cuda_binary: Path | None = None,
 ) -> tuple[list[dict[str, Any]] | None, LayerMode, str, str | None]:
     """Return (trials, provenance, detail, artifact_path).
 
@@ -179,6 +215,9 @@ def _patched_trials(
             f"verification metrics replayed from fixture ({repeats} trial(s); identical recording)",
             str(path),
         )
+
+    if cuda_binary is not None:
+        return _cuda_trials(ctx, worktree, cuda_binary)
 
     warmup_steps = max(0, ctx.settings.performance_warmup_steps)
     if warmup_steps:
@@ -222,7 +261,41 @@ def _patched_metrics(
     return _aggregate_trials(trials), mode, detail, artifact
 
 
-def build_gate(ctx: RunContext, worktree: Path) -> GateResult:
+def build_gate(
+    ctx: RunContext,
+    worktree: Path,
+    state: Mapping[str, Any] | None = None,
+) -> GateResult:
+    cuda_source = detect_cuda_target(
+        worktree,
+        training_command=(state or {}).get("training_command"),
+        existing_script_paths=(state or {}).get("existing_script_paths"),
+    )
+    if cuda_source is not None and ctx.modes.tools is LayerMode.LIVE:
+        ext = ".exe" if sys.platform == "win32" else ""
+        out_bin = Path(ctx.artifacts.path_for(f"{ctx.run_id}/bin/patched{ext}"))
+        compiled = compile_cuda_source(
+            cuda_source,
+            out_bin,
+            cwd=worktree,
+            timeout_s=ctx.settings.verifier_timeout_s,
+        )
+        return GateResult(
+            gate="build",
+            passed=bool(compiled.get("ok")),
+            detail=(
+                f"nvcc compiled {cuda_source}"
+                if compiled.get("ok")
+                else str(compiled.get("reason") or "nvcc failed")
+            ),
+            source_mode="live",
+            metrics={
+                "exit_code": compiled.get("returncode", -1),
+                "cuda_source": cuda_source,
+                "binary_path": compiled.get("binary_path"),
+            },
+        )
+
     config_path = worktree / "configs" / "train.yaml"
     if not config_path.is_file():
         return GateResult(
@@ -294,6 +367,23 @@ def correctness_gate(
                 detail="baseline metrics are missing; correctness cannot be established",
                 source_mode=mode.value,
                 artifact_path=artifact,
+            ),
+            patched,
+        )
+
+    if "cuda_correct" in patched:
+        cuda_ok = bool(patched.get("cuda_correct"))
+        step_ms = _numeric(patched.get("median_step_time_ms"))
+        sps = _numeric(patched.get("samples_per_second"))
+        finite = step_ms is not None and step_ms > 0 and sps is not None and sps > 0
+        return (
+            GateResult(
+                gate="correctness",
+                passed=bool(cuda_ok and finite),
+                detail=f"CUDA output check passed={cuda_ok}; median_step_time_ms={step_ms}; finite={finite}",
+                source_mode=mode.value,
+                artifact_path=artifact,
+                metrics={"cuda_correct": cuda_ok, "median_step_time_ms": step_ms, "finite": finite},
             ),
             patched,
         )
@@ -528,11 +618,17 @@ def run_verification(
     worktree: Path,
     state: Mapping[str, Any],
 ) -> VerificationResult:
-    baseline = _baseline(ctx)
     current = (state.get("reproduction_result") or {}).get("metrics")
+    baseline = _baseline(ctx) or (dict(current) if isinstance(current, dict) else None)
 
-    build = build_gate(ctx, worktree)
-    trials, mode, detail, trial_artifact = _patched_trials(ctx, worktree)
+    build = build_gate(ctx, worktree, state)
+    raw_bin = (build.metrics or {}).get("binary_path")
+    cuda_binary = Path(raw_bin) if (build.passed and isinstance(raw_bin, str) and raw_bin) else None
+    trials, mode, detail, trial_artifact = (
+        (None, LayerMode.LIVE, build.detail, None)
+        if not build.passed and (build.metrics or {}).get("cuda_source")
+        else _patched_trials(ctx, worktree, cuda_binary=cuda_binary)
+    )
     patched = _aggregate_trials(trials) if trials else None
     correctness, patched = correctness_gate(
         ctx,
@@ -579,6 +675,11 @@ def run_verification(
         failure_category=category,
         failed_gates=failed_gates,
         failure_evidence_ids=failure_evidence_ids,
+        patched_metrics={
+            k: v
+            for k, v in (patched or {}).items()
+            if not str(k).startswith("_") and k not in {"loss", "grad_norm"}
+        },
     )
 
 

@@ -12,7 +12,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from app.api.deps import ProfileServiceDep, RunServiceDep, SettingsDep
 from app.api.manager import TERMINAL
-from app.api.schemas import ApprovalBody, IncidentBody
+from app.api.schemas import ApprovalBody, ChatBody, IncidentBody
 
 router = APIRouter(prefix="/api", tags=["runs"])
 
@@ -138,3 +138,15 @@ def approve(run_id: str, body: ApprovalBody, service: RunServiceDep) -> dict[str
             "comment": body.comment,
         },
     )
+
+
+@router.get("/investigations/{run_id}/chat")
+@router.get("/runs/{run_id}/chat")
+def get_chat(run_id: str, service: RunServiceDep) -> dict[str, Any]:
+    return {"run_id": run_id, "messages": service.get_chat(run_id)}
+
+
+@router.post("/investigations/{run_id}/chat")
+@router.post("/runs/{run_id}/chat")
+def post_chat(run_id: str, body: ChatBody, service: RunServiceDep) -> dict[str, Any]:
+    return service.chat(run_id, body.message)

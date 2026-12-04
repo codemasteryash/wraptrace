@@ -230,6 +230,7 @@ def render_markdown(report: dict[str, Any]) -> str:
                 ["Changed files", ", ".join(patch.get("changed_existing_files") or [])],
                 ["Applied", patch.get("applied")],
                 ["Approval", patch.get("approval")],
+                ["Promoted to real repo", patch.get("promoted_to_repo")],
                 ["Worktree", patch.get("worktree")],
                 ["Diff artifact", patch.get("diff_artifact")],
             ],
@@ -264,6 +265,38 @@ def render_markdown(report: dict[str, Any]) -> str:
         _table(["Gate", "Result", "Source", "Detail", "Evidence"], gate_rows),
         "",
     ]
+
+    profiling = report.get("profiling") or {}
+    comparison = profiling.get("comparison") or {}
+    metric_rows = []
+    for metric_name, delta in (comparison.get("metrics") or {}).items():
+        if delta.get("before") is None and delta.get("after") is None:
+            continue
+        metric_rows.append(
+            [
+                metric_name,
+                delta.get("before"),
+                delta.get("after"),
+                delta.get("delta"),
+                f"{delta.get('delta_pct'):+.1f}%" if delta.get("delta_pct") is not None else "—",
+            ]
+        )
+    if profiling or metric_rows:
+        lines += [
+            "## Profiling & Comparison (nsys / ncu)",
+            "",
+            f"- Current profile ID: `{profiling.get('current_profile_id')}`",
+            f"- Patched profile ID: `{profiling.get('patched_profile_id')}`",
+            f"- Speedup: `{comparison.get('speedup_x')}x`"
+            if comparison.get("speedup_x") is not None
+            else "- Speedup: `n/a`",
+            "",
+        ]
+        if metric_rows:
+            lines += [
+                _table(["Metric", "Before", "After", "Delta", "Change %"], metric_rows),
+                "",
+            ]
 
     evidence_rows = [
         [

@@ -43,8 +43,9 @@ class Settings(BaseSettings):
     frontier_timeout_s: float = 120.0
     # SIE's OpenAI-compatible gateway defaults to a 1024-token completion cap,
     # which truncates structured debate turns. An explicit cap is honoured by
-    # every supported provider.
-    frontier_max_tokens: int = 8192
+    # every supported provider; reasoning models also count internal thinking
+    # tokens against this budget, so leave plenty of headroom.
+    frontier_max_tokens: int = 16384
 
     # --- Tool layer ------------------------------------------------------
     # The tool layer has no API key of its own, so its mode is explicit.
@@ -190,11 +191,18 @@ class Settings(BaseSettings):
         assert self.profile_db_path is not None
         return self.profile_db_path
 
+    @property
+    def profile_db(self) -> Path:
+        """The resolved SQLite database path for profiling & run comparisons."""
+        return self.profile_db_file
+
     def ensure_dirs(self) -> None:
         for path in (self.artifact_root, self.fixtures_sie, self.fixtures_llm, self.fixtures_runs):
             path.mkdir(parents=True, exist_ok=True)
         if self.history_index_path is not None:
             self.history_index_path.parent.mkdir(parents=True, exist_ok=True)
+        if self.profile_db_path is not None:
+            self.profile_db_path.parent.mkdir(parents=True, exist_ok=True)
 
 
 @lru_cache(maxsize=1)

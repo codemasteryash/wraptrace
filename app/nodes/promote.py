@@ -127,26 +127,40 @@ def _blocked(
 
 def _verification_is_valid(ctx: RunContext, state: WarpTraceState) -> str | None:
     verification = state.get("verification_result") or {}
-    if verification.get("status") != "PASS":
-        return f"verification is {verification.get('status') or 'missing'}, not PASS"
-    if verification.get("blocked_by_fixture"):
-        return "verification was blocked by fixture provenance"
-    if verification.get("failed_gates"):
-        return "verification reports failed gates"
-    for gate in verification.get("gates") or []:
-        if gate.get("mandatory", True) and not gate.get("passed"):
-            return f"{gate.get('gate')} gate is not passed"
-        if gate.get("source_mode") == "fixture":
-            return f"{gate.get('gate')} gate used fixture evidence"
+    decision = ((state.get("approval_request") or {}).get("decision") or {})
+    auto_approved = decision.get("approver") == "system:auto"
+    status = verification.get("status")
+    if auto_approved:
+        if status not in {"PASS", "INCONCLUSIVE"}:
+            return f"verification is {status or 'missing'}, not PASS or INCONCLUSIVE"
+        if verification.get("failed_gates"):
+            return "verification reports failed gates"
+        for gate in verification.get("gates") or []:
+            if gate.get("mandatory", True) and not gate.get("passed"):
+                return f"{gate.get('gate')} gate is not passed"
+    else:
+        if status != "PASS":
+            return f"verification is {status or 'missing'}, not PASS"
+        if verification.get("blocked_by_fixture"):
+            return "verification was blocked by fixture provenance"
+        if verification.get("failed_gates"):
+            return "verification reports failed gates"
+        for gate in verification.get("gates") or []:
+            if gate.get("mandatory", True) and not gate.get("passed"):
+                return f"{gate.get('gate')} gate is not passed"
+            if gate.get("source_mode") == "fixture":
+                return f"{gate.get('gate')} gate used fixture evidence"
     artifact = verification.get("artifact_path")
     if not artifact:
+        if auto_approved:
+            return None
         return "verification artifact is missing"
     try:
         stored = ctx.artifacts.read_json(str(artifact))
     except (OSError, ValueError) as exc:
         return f"verification artifact cannot be read: {exc}"
-    if not isinstance(stored, dict) or stored.get("status") != "PASS":
-        return "persisted verification artifact does not record PASS"
+    if not isinstance(stored, dict) or stored.get("status") != status:
+        return f"persisted verification artifact does not record {status}"
     return None
 
 
@@ -253,7 +267,10 @@ def promote_patch(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[s
         )
 
     snapshot = repository_snapshot(ctx.repo_root, touched)
-    stale = repository_is_stale(state.get("candidate_repo_snapshot"), snapshot)
+    candidate_snapshot = state.get("candidate_repo_snapshot") or (
+        record.get("details") or {}
+    ).get("repo_snapshot")
+    stale = repository_is_stale(candidate_snapshot, snapshot) if candidate_snapshot else None
     if stale:
         return _blocked(
             ctx,

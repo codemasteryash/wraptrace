@@ -228,3 +228,39 @@ def test_run_pauses_for_approval_then_completes(settings_factory, tmp_path: Path
 
     duplicate = client.post("/api/runs", json=payload)
     assert duplicate.status_code == 409
+
+    chat_empty = client.get("/api/runs/WT-001/chat")
+    assert chat_empty.status_code == 200
+    assert chat_empty.json()["messages"] == []
+
+    chat_reply = client.post("/api/runs/WT-001/chat", json={"message": "What improved?"})
+    assert chat_reply.status_code == 200
+    assert "WT-001" in chat_reply.json()["reply"]
+    assert len(chat_reply.json()["messages"]) == 2
+    assert chat_reply.json()["spawned_run_id"] is None
+    assert client.post("/api/runs/NOPE/chat", json={"message": "hello"}).status_code == 404
+
+
+def test_tools_mode_validation_and_session_request_metadata(settings_factory, tmp_path: Path) -> None:
+    repo, base, target = make_fixture_repo(tmp_path / "repo")
+    client = _client(settings_factory, tmp_path, repo)
+
+    bad = client.post(
+        "/api/runs",
+        json={"incident_id": "WT-BAD-TOOL", "text": "check", "tools_mode": "invalid"},
+    )
+    assert bad.status_code == 422
+
+    manager = client.app.state.manager  # type: ignore[attr-defined]
+    payload = incident_payload()
+    payload.update(
+        repo_root=str(repo),
+        base_sha=base,
+        target_sha=target,
+        tools_mode="fixture",
+    )
+    summary = manager.run_and_wait(payload, timeout_s=30.0)
+    assert summary["run_id"] == "WT-001"
+    assert summary["status"] == "awaiting_approval", summary
+    assert summary["approval_pending"] is True
+    assert summary["request"]["tools_mode"] == "fixture"

@@ -18,6 +18,7 @@ fixtures/runs/*/_*.json
 # Nested git repository used as a live-test fixture under test.
 # It has its own history; its contents are not part of this repo.
 /live_tests/msdeform/repo/
+/live_tests/vector_add_3d/
 
 # Python
 __pycache__/

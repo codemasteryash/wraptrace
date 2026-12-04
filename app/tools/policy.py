@@ -44,7 +44,10 @@ ALLOWED_EXTENSIONS = frozenset(
 _SHELL_METACHARACTERS = re.compile(r"[;&|<>`$]|\$\(|&&|\|\|")
 
 _ALLOWED_COMMAND = re.compile(
-    r"^(?:python|python3|python\.exe)(?:\.exe)?\s+[A-Za-z0-9_./\\-]+\.py(?:\s+[A-Za-z0-9_./\\=:,\"'-]+)*$"
+    r"^(?:"
+    r"(?:python|python3|python\.exe)(?:\.exe)?\s+[A-Za-z0-9_./\\-]+\.py"
+    r"|(?:nvcc(?:\.exe)?\s+)?[A-Za-z0-9_./\\-]+\.cu"
+    r")(?:\s+[A-Za-z0-9_./\\=:,\"'-]+)*$"
 )
 
 

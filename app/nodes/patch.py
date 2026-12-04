@@ -6,6 +6,7 @@ existing files only, inside the repository, no creation, deletion or rename.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -15,11 +16,65 @@ from app.evidence.patch_lifecycle import PatchLifecycleStore
 from app.graph.context import RunContext
 from app.graph.state import WarpTraceState
 from app.models.schemas import PatchProposal
-from app.nodes.debate.parsing import content_text, parse_model
+from app.nodes.debate.parsing import OutputParseError, content_text, parse_model
 from app.nodes.debate.turns import PatchTurn
 from app.prompts import PATCH_AUTHOR_SYSTEM, patch_user
 from app.tools.patch_ops import diff_sha256, repository_snapshot
 from app.tools.policy import PatchPolicy
+
+
+def _extract_patch_response_text(response: Any) -> str:
+    text = content_text(response.content)
+    if text.strip():
+        return text
+    extra = getattr(response, "additional_kwargs", None) or {}
+    reasoning = extra.get("reasoning_content")
+    return str(reasoning) if isinstance(reasoning, str) else ""
+
+
+def _invoke_patch_turn(
+    model: Any,
+    user_prompt: str,
+    *,
+    compact_retry_prompt: str | None = None,
+    allow_empty_retry: bool = False,
+) -> PatchTurn:
+    messages = [SystemMessage(content=PATCH_AUTHOR_SYSTEM), HumanMessage(content=user_prompt)]
+    response = model.invoke(messages)
+    raw = _extract_patch_response_text(response)
+    try:
+        turn = parse_model(raw, PatchTurn)
+    except OutputParseError as exc:
+        if compact_retry_prompt:
+            retry_messages = [
+                SystemMessage(content=PATCH_AUTHOR_SYSTEM),
+                HumanMessage(content=compact_retry_prompt),
+            ]
+        else:
+            retry_messages = [
+                *messages,
+                HumanMessage(
+                    content=(
+                        f"Your previous response could not be parsed ({exc}). "
+                        "Keep reasoning minimal and output ONLY one valid JSON object with keys "
+                        '"diff", "changed_existing_files", and "rationale".'
+                    )
+                ),
+            ]
+        retry_response = model.invoke(retry_messages)
+        turn = parse_model(_extract_patch_response_text(retry_response), PatchTurn)
+
+    if allow_empty_retry and not turn.diff.strip():
+        nudge = HumanMessage(
+            content=(
+                "You returned an empty diff, but consensus chose PROPOSE_PATCH and CURRENT FILE CONTENT "
+                "contains the source file(s). Emit a minimal, valid unified diff implementing the consensus "
+                "optimization so isolated verification can benchmark it."
+            )
+        )
+        retry_response = model.invoke([*messages, nudge])
+        turn = parse_model(_extract_patch_response_text(retry_response), PatchTurn)
+    return turn
 
 
 def patch_proposal(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any]:
@@ -32,10 +87,25 @@ def patch_proposal(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[
         consensus=plan,
         observations=ctx.ledger.all(),
     )
+    files = (state.get("code_context") or {}).get("files") or {}
+    has_files = bool(files)
+    should_nudge_empty = plan.get("next_action") == "PROPOSE_PATCH" and has_files
+    diagnosis_note = str(plan.get("agreed_diagnosis") or state.get("incident_text") or "")[:800]
+    compact_retry = (
+        "Keep internal reasoning brief (under 200 words) and output the JSON immediately.\n"
+        f"Goal: {diagnosis_note}\n\n"
+        f"CURRENT FILE CONTENT:\n{json.dumps(files, indent=2, default=str)}"
+        if has_files
+        else None
+    )
 
     try:
-        response = model.invoke([SystemMessage(content=PATCH_AUTHOR_SYSTEM), HumanMessage(content=user)])
-        turn = parse_model(content_text(response.content), PatchTurn)
+        turn = _invoke_patch_turn(
+            model,
+            user,
+            compact_retry_prompt=compact_retry,
+            allow_empty_retry=should_nudge_empty,
+        )
     except Exception as exc:  # noqa: BLE001
         ctx.emit("patch_proposal", f"patch authoring failed: {exc}")
         return {
@@ -47,11 +117,12 @@ def patch_proposal(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[
         }
 
     if not turn.diff.strip():
-        ctx.emit("patch_proposal", "model returned an empty diff")
+        reason = turn.rationale or "model returned an empty diff"
+        ctx.emit("patch_proposal", f"model returned an empty diff: {reason[:160]}")
         return {
             "candidate_patch": None,
             "repair_decision": "RECOMMEND_ONLY",
-            "patch_validation": {"status": "empty", "reason": "model returned an empty diff", "attempts": []},
+            "patch_validation": {"status": "empty", "reason": reason, "attempts": []},
             "current_node": "patch_proposal",
         }
 

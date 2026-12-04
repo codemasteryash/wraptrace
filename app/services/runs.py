@@ -30,6 +30,12 @@ class RunService:
     def approve(self, run_id: str, decision: dict[str, Any]) -> dict[str, Any]:
         return self.manager.approve(run_id, decision).snapshot()
 
+    def get_chat(self, run_id: str) -> list[dict[str, Any]]:
+        return self.manager.get_chat(run_id)
+
+    def chat(self, run_id: str, message: str) -> dict[str, Any]:
+        return self.manager.chat(run_id, message)
+
     def list_runs(
         self,
         *,
