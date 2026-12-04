@@ -82,14 +82,16 @@ MAIN_EDGES: set[tuple[str, str]] = {
     ("investigation_debate", "recommend"),
     ("recommend", "patch_proposal"),
     ("recommend", "final_report"),
-    ("patch_proposal", "approval_gate"),
+    ("patch_proposal", "apply_patch"),
     ("patch_proposal", "final_report"),
-    ("approval_gate", "apply_patch"),
-    ("approval_gate", "final_report"),
     ("apply_patch", "verify"),
     ("apply_patch", "final_report"),
     ("verify", "retry_prepare"),
+    ("verify", "approval_gate"),
     ("verify", "final_report"),
+    ("approval_gate", "promote_patch"),
+    ("approval_gate", "final_report"),
+    ("promote_patch", "final_report"),
     ("retry_prepare", "patch_proposal"),
     ("final_report", "end"),
 }
@@ -133,9 +135,10 @@ MAIN_NODE_KEYS = {
     "recommend",
     "human_review",
     "patch_proposal",
-    "approval_gate",
     "apply_patch",
     "verify",
+    "approval_gate",
+    "promote_patch",
     "retry_prepare",
     "final_report",
     "end",
@@ -516,49 +519,84 @@ def build_layout() -> None:
     )
     add_node(
         Node(
-            "approval_gate",
+            "apply_patch",
             540,
             1310,
+            300,
+            64,
+            "apply_patch",
+            "strict apply to isolated copy",
+            "patch",
+            badge="N14",
+        )
+    )
+    add_node(
+        Node(
+            "verify",
+            540,
+            1425,
+            340,
+            76,
+            "verify",
+            "4 deterministic gates",
+            "verify",
+            badge="N15",
+        )
+    )
+    add_node(
+        Node(
+            "approval_gate",
+            540,
+            1540,
             210,
             90,
             "approval_gate",
             "human approve / reject",
             "human",
             "diamond",
-            "N14",
+            "N16",
         )
     )
     add_node(
-        Node("apply_patch", 540, 1425, 300, 64, "apply_patch", "isolated git worktree", "patch", badge="N15")
+        Node(
+            "promote_patch",
+            540,
+            1655,
+            300,
+            64,
+            "promote_patch",
+            "revalidate + promote to repo",
+            "human",
+            badge="N17",
+        )
     )
-    add_node(Node("verify", 540, 1540, 340, 76, "verify", "4 deterministic gates", "verify", badge="N16"))
     add_node(
         Node(
             "retry_prepare",
             870,
-            1540,
+            1425,
             170,
             64,
             "retry_prepare",
             "retry_router → repair",
             "verify",
-            badge="N17",
+            badge="N18",
         )
     )
     add_node(
         Node(
             "final_report",
             540,
-            1720,
+            1770,
             300,
             70,
             "final_report",
             "verdict + evidence + receipts",
             "report",
-            badge="N18",
+            badge="N19",
         )
     )
-    add_node(Node("end", 540, 1810, 0, 0, ""))
+    add_node(Node("end", 540, 1860, 0, 0, ""))
     add_node(Node("human_review", 880, 645, 180, 70, "human_review", "needs human", "human", badge="N05b"))
 
     # --- debate subgraph ----------------------------------------------
@@ -777,10 +815,10 @@ def main_routes() -> list[Route]:
         ),
         Route(
             "patch_proposal",
-            "approval_gate",
-            [anchor("patch_proposal", "bottom"), anchor("approval_gate", "top")],
+            "apply_patch",
+            [anchor("patch_proposal", "bottom"), anchor("apply_patch", "top")],
             "diff ready",
-            (612, 1246),
+            (612, 1268),
         ),
         Route(
             "patch_proposal",
@@ -792,34 +830,18 @@ def main_routes() -> list[Route]:
             arrow=False,
         ),
         Route(
-            "approval_gate",
-            "apply_patch",
-            [anchor("approval_gate", "bottom"), anchor("apply_patch", "top")],
-            "approved",
-            (618, 1374),
-        ),
-        Route(
-            "approval_gate",
-            "final_report",
-            [anchor("approval_gate", "left"), (70, 1310)],
-            "rejected",
-            (250, 1296),
-            dashed=True,
-            arrow=False,
-        ),
-        Route(
             "apply_patch",
             "verify",
             [anchor("apply_patch", "bottom"), anchor("verify", "top")],
             "applied",
-            (618, 1479),
+            (612, 1378),
         ),
         Route(
             "apply_patch",
             "final_report",
-            [anchor("apply_patch", "left"), (70, 1425)],
+            [anchor("apply_patch", "left"), (70, 1310)],
             "apply failed",
-            (230, 1411),
+            (230, 1296),
             dashed=True,
             arrow=False,
         ),
@@ -828,25 +850,50 @@ def main_routes() -> list[Route]:
             "retry_prepare",
             [anchor("verify", "right"), anchor("retry_prepare", "left")],
             "gate failed",
-            (748, 1522),
+            (748, 1407),
             label_size=12,
         ),
         Route(
             "verify",
-            "final_report",
-            [(710, 1560), (760, 1560), (760, 1660), (540, 1660), anchor("final_report", "top")],
+            "approval_gate",
+            [anchor("verify", "bottom"), anchor("approval_gate", "top")],
             "PASS / INCONCLUSIVE",
-            (845, 1608),
-            label_size=12,
+            (618, 1486),
+            label_size=11,
         ),
         Route(
             "verify",
             "final_report",
-            [anchor("verify", "left"), (70, 1540)],
+            [anchor("verify", "left"), (70, 1425)],
             "budget exhausted",
-            (215, 1526),
+            (215, 1411),
             dashed=True,
             arrow=False,
+        ),
+        Route(
+            "approval_gate",
+            "promote_patch",
+            [anchor("approval_gate", "bottom"), anchor("promote_patch", "top")],
+            "approved + PASS",
+            (618, 1608),
+            label_size=12,
+        ),
+        Route(
+            "approval_gate",
+            "final_report",
+            [anchor("approval_gate", "left"), (70, 1540)],
+            "rejected / inconclusive",
+            (250, 1526),
+            dashed=True,
+            arrow=False,
+        ),
+        Route(
+            "promote_patch",
+            "final_report",
+            [anchor("promote_patch", "bottom"), anchor("final_report", "top")],
+            "promoted / failed",
+            (618, 1710),
+            label_size=12,
         ),
         Route(
             "retry_prepare",
@@ -867,13 +914,13 @@ def main_routes() -> list[Route]:
         Route(
             "human_review",
             "final_report",
-            [anchor("human_review", "right"), (1010, 645), (1010, 1690), anchor("final_report", "right")],
+            [anchor("human_review", "right"), (1010, 645), (1010, 1740), anchor("final_report", "right")],
             "report only",
             (1002, 706),
             label_size=12,
             label_anchor="rm",
         ),
-        Route("final_report", "end", [anchor("final_report", "bottom"), (540, 1803)]),
+        Route("final_report", "end", [anchor("final_report", "bottom"), (540, 1853)]),
     ]
     return routes
 
@@ -1105,8 +1152,8 @@ def render(out: Path) -> Path:
 
     # The early exits share one dashed trunk; the per-edge stubs above mark the
     # topology and this trunk carries them into the report node.
-    c.polyline([(70, 235), (70, 1750)], dashed=True, arrow=False)
-    c.polyline([(70, 1750), anchor("final_report", "left")], dashed=True)
+    c.polyline([(70, 235), (70, 1770)], dashed=True, arrow=False)
+    c.polyline([(70, 1770), anchor("final_report", "left")], dashed=True)
     c.label(235, 1702, "any early exit → final_report", 12)
 
     draw_gate_chips(c)

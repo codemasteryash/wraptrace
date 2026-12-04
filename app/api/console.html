@@ -212,6 +212,7 @@
       <div class="actions">
         <button type="submit" class="primary" id="start">Start run</button>
         <button type="button" class="ghost" id="load-demo">Load demo</button>
+        <button type="button" class="ghost" id="load-cuda">Load CUDA demo</button>
       </div>
     </form>
 
@@ -236,7 +237,7 @@
       <pre class="diff" id="approval-diff" tabindex="0"></pre>
       <p class="muted" id="approval-rationale"></p>
       <div class="actions">
-        <button class="primary" id="approve">Approve and verify</button>
+        <button class="primary" id="approve">Approve and promote</button>
         <button class="danger" id="reject">Reject</button>
       </div>
     </div>
@@ -538,6 +539,14 @@
     $("training-command").value = demo.training_command || "";
   }
 
+  function loadCuda() {
+    $("incident-id").value = "";
+    $("incident-text").value =
+      "Analyze the tracked 3D vector-add kernel, identify indexing and memory bottlenecks versus the 1D version, and benchmark a correctness-preserving optimization. This demo requires WARPTRACE_TOOLS=live plus a CUDA toolkit and an NVIDIA GPU; otherwise the benchmark reports unavailable.";
+    $("repo-root").value = "fixtures/cuda/vector_add_3d";
+    $("training-command").value = "vector_add_3D.cu";
+  }
+
   async function decide(approved) {
     if (!currentRun) return;
     $("approve").disabled = true;
@@ -583,6 +592,7 @@
   });
 
   $("load-demo").addEventListener("click", () => loadDemo().catch((error) => addEvent({ node: "error", message: error.message })));
+  $("load-cuda").addEventListener("click", () => loadCuda());
   $("approve").addEventListener("click", () => decide(true));
   $("reject").addEventListener("click", () => decide(false));
 

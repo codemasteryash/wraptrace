@@ -11,6 +11,8 @@ Nodes receive this through LangGraph's ``Runtime`` argument.
 
 from __future__ import annotations
 
+import logging
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -26,6 +28,8 @@ from app.observability import EventLog, RunMetrics, utcnow
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from app.tools.policy import PathPolicy
     from app.tools.registry import ToolRegistry
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -86,13 +90,37 @@ class RunContext:
     manifest: dict[str, Any] = field(default_factory=dict)
     manifest_path: str | None = None
     mcp: Any = None
+    _event_lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
+    _closed: bool = field(default=False, init=False, repr=False)
+
+    def close(self) -> None:
+        """Close application-owned providers once, without blocking on failures."""
+        if self._closed:
+            return
+        self._closed = True
+        for name, resource in (("mcp", self.mcp), ("sie", self.sie)):
+            close = getattr(resource, "close", None)
+            if not callable(close):
+                continue
+            try:
+                close()
+            except Exception:  # noqa: BLE001 - shutdown must finish for every resource
+                logger.warning("failed to close %s resource for run %s", name, self.run_id, exc_info=True)
 
     def emit(self, node: str, message: str, **payload: Any) -> None:
         """Record a human-readable progress event for the SSE stream and JSONL log."""
-        event = {"ts": utcnow(), "run_id": self.run_id, "node": node, "message": message, **payload}
-        self.emitted_events.append(event)
-        if self.event_log is not None:
-            self.event_log.append(event)
+        with self._event_lock:
+            event = {
+                "ts": utcnow(),
+                "run_id": self.run_id,
+                "node": node,
+                "message": message,
+                "seq": len(self.emitted_events),
+                **payload,
+            }
+            self.emitted_events.append(event)
+            if self.event_log is not None:
+                self.event_log.append(event)
 
     def metric(self, name: str, value: int = 1, **labels: Any) -> None:
         self.metrics.increment(name, value, **labels)

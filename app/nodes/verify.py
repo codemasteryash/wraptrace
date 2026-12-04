@@ -7,6 +7,11 @@ from typing import Any
 
 from langgraph.runtime import Runtime
 
+from app.evidence.patch_lifecycle import (
+    PatchLifecycleError,
+    PatchLifecycleState,
+    PatchLifecycleStore,
+)
 from app.graph.context import RunContext
 from app.graph.state import WarpTraceState
 from app.nodes.common import add_evidence, evidence_snapshot
@@ -49,6 +54,29 @@ _REPAIR_INSTRUCTIONS = {
 }
 
 
+def _lifecycle_store(ctx: RunContext) -> PatchLifecycleStore:
+    return PatchLifecycleStore(ctx.settings.artifact_root / "patch_lifecycle.sqlite3")
+
+
+def _transition(
+    ctx: RunContext,
+    target: PatchLifecycleState,
+    *,
+    expected: PatchLifecycleState | None = None,
+    details: dict[str, Any] | None = None,
+) -> str | None:
+    try:
+        record = _lifecycle_store(ctx).transition(
+            ctx.run_id,
+            target,
+            expected=expected,
+            details=details,
+        )
+    except PatchLifecycleError:
+        return None
+    return str(record["state"])
+
+
 def verify(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any]:
     ctx = runtime.context
     worktree = state.get("worktree_id")
@@ -62,10 +90,17 @@ def verify(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any
                 "reason": "no patched worktree was available",
                 "blocked_by_fixture": False,
             },
+            "patch_lifecycle_state": state.get("patch_lifecycle_state"),
             "run_status": "failed",
             "current_node": "verify",
         }
 
+    _transition(
+        ctx,
+        PatchLifecycleState.VERIFYING,
+        expected=PatchLifecycleState.APPLIED_TO_COPY,
+        details={"worktree": worktree},
+    )
     result = run_verification(ctx, Path(worktree), state)
 
     for gate in result.gates:
@@ -83,16 +118,34 @@ def verify(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any
         )
 
     artifact = ctx.artifacts.write_json(ctx.run_id, "verification.json", result.model_dump())
+    target_state = {
+        "PASS": PatchLifecycleState.VERIFICATION_PASSED,
+        "REJECT": PatchLifecycleState.VERIFICATION_FAILED,
+        "INCONCLUSIVE": PatchLifecycleState.VERIFICATION_INCONCLUSIVE,
+    }[result.status]
+    lifecycle_state = _transition(
+        ctx,
+        target_state,
+        expected=PatchLifecycleState.VERIFYING,
+        details={
+            "status": result.status,
+            "verification": result.model_dump(),
+            "artifact_path": artifact,
+            "worktree": worktree,
+        },
+    )
 
     ctx.emit(
         "verify",
         f"verdict {result.status} ({len(result.failed_gates)} failed gate(s))",
         status=result.status,
         blocked_by_fixture=result.blocked_by_fixture,
+        lifecycle_state=lifecycle_state,
     )
 
     return {
         "verification_result": {**result.model_dump(), "artifact_path": artifact},
+        "patch_lifecycle_state": lifecycle_state,
         "run_status": result.status.lower(),
         "current_node": "verify",
         **evidence_snapshot(ctx),
@@ -101,7 +154,12 @@ def verify(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any
 
 def retry_router(state: WarpTraceState, runtime: Runtime[RunContext]) -> str:
     result = state.get("verification_result") or {}
-    if result.get("status") != "REJECT":
+    status = result.get("status")
+    if status in {"PASS", "INCONCLUSIVE"}:
+        if (state.get("candidate_patch") or {}).get("diff"):
+            return "approval_gate"
+        return "final_report"
+    if status != "REJECT":
         return "final_report"
 
     category = str(result.get("failure_category") or "UNKNOWN")
@@ -115,6 +173,19 @@ def retry_router(state: WarpTraceState, runtime: Runtime[RunContext]) -> str:
 
     attempt = int(state.get("repair_attempt") or 0)
     if attempt < runtime.context.settings.max_repair_attempts:
+        previous = state.get("retry_context") or {}
+        previous_patch = previous.get("previous_patch") or {}
+        current_patch = state.get("candidate_patch") or {}
+        previous_diff = previous_patch.get("diff")
+        current_diff = current_patch.get("diff")
+        if previous_diff and current_diff and previous_diff == current_diff:
+            runtime.context.emit(
+                "retry_router",
+                "no retry: the repair produced the same patch that just failed",
+                category=category,
+                attempt=attempt,
+            )
+            return "final_report"
         return "retry_prepare"
     return "final_report"
 

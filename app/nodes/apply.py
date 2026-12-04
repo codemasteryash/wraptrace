@@ -1,55 +1,56 @@
-"""N15 — apply the approved patch in an isolated git worktree.
+"""N15 - apply a candidate patch to an isolated copy.
 
-The repository itself is never modified. The worktree is disposable, which makes
-a failed patch a cleanup problem rather than a data-loss problem.
-
-Validation happens in three layers, cheapest first:
-
-1. ``PatchPolicy`` — existing files only, no creation, deletion or rename.
-2. ``git apply --check`` — the diff must match the target tree.
-3. one deterministic repair attempt with ``git apply --recount`` — a model can
-   miscount a hunk header even when the content is correct, and recounting is a
-   bounded, explainable repair rather than a second guess at the patch.
-
-Every attempt is recorded in ``patch_validation`` so a rejection is evidence, not
-a silent failure.
+The original repository is read-only during this node. A git worktree is used
+when possible; a non-git repository gets a directory copy and is explicitly
+ineligible for promotion.
 """
 
 from __future__ import annotations
 
-import shutil
-import subprocess
 from pathlib import Path
 from typing import Any
 
 from langgraph.runtime import Runtime
 
+from app.evidence.patch_lifecycle import (
+    PatchLifecycleError,
+    PatchLifecycleState,
+    PatchLifecycleStore,
+)
 from app.graph.context import RunContext
 from app.graph.state import WarpTraceState
 from app.nodes.common import add_evidence, evidence_snapshot
-from app.tools.policy import PatchPolicy
+from app.tools.patch_ops import (
+    PatchOperationError,
+    apply_diff_strict,
+    create_isolated_copy,
+    diff_sha256,
+    repository_is_stale,
+    repository_snapshot,
+    validate_patch,
+)
 
 
-def _run(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        argv,
-        cwd=str(cwd),
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
+def _store(ctx: RunContext) -> PatchLifecycleStore:
+    return PatchLifecycleStore(ctx.settings.artifact_root / "patch_lifecycle.sqlite3")
 
 
-def _attempt_record(mode: str, result: subprocess.CompletedProcess[str]) -> dict[str, Any]:
-    return {
-        "mode": mode,
-        "returncode": result.returncode,
-        "stderr": (result.stderr or "").strip()[:1000],
-    }
+def _transition(
+    ctx: RunContext,
+    state: str | PatchLifecycleState,
+    *,
+    expected: str | PatchLifecycleState | None = None,
+    details: dict[str, Any] | None = None,
+) -> str | None:
+    try:
+        record = _store(ctx).transition(ctx.run_id, state, expected=expected, details=details)
+    except PatchLifecycleError:
+        return None
+    return str(record["state"])
 
 
 def _reject(
+    ctx: RunContext,
     *,
     worktree: Path | None,
     validation: dict[str, Any],
@@ -57,130 +58,146 @@ def _reject(
 ) -> dict[str, Any]:
     validation["status"] = "rejected"
     validation["reason"] = message
+    lifecycle_state = _transition(
+        ctx,
+        PatchLifecycleState.APPLICATION_FAILED,
+        details={"reason": message, "worktree": str(worktree) if worktree else None},
+    )
     return {
         "worktree_id": str(worktree) if worktree else None,
         "applied_patch_ref": None,
         "patch_validation": validation,
+        "patch_lifecycle_state": lifecycle_state,
         "errors": [{"node": "apply_patch", "error": message}],
         "current_node": "apply_patch",
     }
 
 
+def _ensure_candidate(
+    ctx: RunContext,
+    patch: dict[str, Any],
+    state: WarpTraceState,
+    snapshot: dict[str, Any],
+) -> None:
+    store = _store(ctx)
+    if store.get(ctx.run_id) is not None:
+        return
+    digest = str(state.get("candidate_sha256") or diff_sha256(str(patch.get("diff") or "")))
+    store.start_candidate(
+        ctx.run_id,
+        candidate_id=f"{ctx.run_id}:{digest[:16]}",
+        candidate_sha256=digest,
+        details={
+            "changed_existing_files": patch.get("changed_existing_files") or [],
+            "repo_root": str(ctx.repo_root),
+            "repo_snapshot": snapshot,
+        },
+    )
+
+
 def apply_patch(state: WarpTraceState, runtime: Runtime[RunContext]) -> dict[str, Any]:
     ctx = runtime.context
     patch = state.get("candidate_patch") or {}
-    diff = patch.get("diff", "")
+    diff = str(patch.get("diff") or "")
 
     if not diff.strip():
         return {
             "worktree_id": None,
             "applied_patch_ref": None,
             "patch_validation": {"status": "rejected", "reason": "no diff to apply", "attempts": []},
+            "patch_lifecycle_state": state.get("patch_lifecycle_state"),
             "errors": [{"node": "apply_patch", "error": "no diff to apply"}],
             "current_node": "apply_patch",
         }
 
     validation: dict[str, Any] = {"status": "checking", "attempts": [], "repair_attempt": 0}
-
     try:
-        touched = PatchPolicy(ctx.policy).validate(diff)
+        touched, diff = validate_patch(ctx.policy, patch)
     except Exception as exc:  # noqa: BLE001 - policy rejection is data
         message = f"patch rejected by policy: {exc}"
         ctx.emit("apply_patch", message)
-        return _reject(worktree=None, validation=validation, message=message)
-
-    declared = sorted(set(patch.get("changed_existing_files") or []))
-    if declared and declared != touched:
-        message = f"declared files {declared} do not match diff files {touched}"
-        ctx.emit("apply_patch", message)
-        return _reject(worktree=None, validation=validation, message=message)
+        return _reject(ctx, worktree=None, validation=validation, message=message)
     validation["files"] = touched
+
+    expected_digest = state.get("candidate_sha256")
+    digest = diff_sha256(diff)
+    if expected_digest and digest != expected_digest:
+        return _reject(
+            ctx,
+            worktree=None,
+            validation=validation,
+            message="candidate diff changed after lifecycle creation",
+        )
+
+    snapshot = repository_snapshot(ctx.repo_root, touched)
+    _ensure_candidate(ctx, patch, state, snapshot)
+    stale = repository_is_stale(state.get("candidate_repo_snapshot"), snapshot)
+    if stale:
+        return _reject(ctx, worktree=None, validation=validation, message=stale)
 
     diff_ref = ctx.artifacts.write_text(ctx.run_id, "patch.diff", diff)
     diff_path = Path(ctx.artifacts.path_for(diff_ref))
-
     worktree = ctx.settings.artifact_root / "worktrees" / ctx.run_id
-    if worktree.exists():
-        _run(["git", "worktree", "remove", "--force", str(worktree)], cwd=ctx.repo_root)
-        if worktree.exists():
-            shutil.rmtree(worktree, ignore_errors=True)
-
-    worktree.parent.mkdir(parents=True, exist_ok=True)
     target = state.get("target_sha") or "HEAD"
-    added = _run(
-        ["git", "worktree", "add", "--detach", str(worktree), target],
-        cwd=ctx.repo_root,
-    )
-    if added.returncode != 0:
+    try:
+        copy_kind = create_isolated_copy(ctx.repo_root, worktree, str(target))
+    except (PatchOperationError, OSError) as exc:
         return _reject(
+            ctx,
             worktree=None,
             validation=validation,
-            message=f"git worktree add failed: {added.stderr.strip()[:1000]}",
+            message=f"isolated copy failed: {exc}",
         )
 
-    check = _run(["git", "apply", "--check", str(diff_path)], cwd=worktree)
-    validation["attempts"].append(_attempt_record("check", check))
-    apply_args = ["git", "apply"]
-    if check.returncode != 0:
-        # Exactly one repair attempt. `--recount` ignores the hunk counts in the
-        # headers and derives them from the body; it cannot apply content that
-        # does not match the tree, so it is a formatting repair, not a bypass.
-        recount = _run(["git", "apply", "--check", "--recount", str(diff_path)], cwd=worktree)
-        validation["attempts"].append(_attempt_record("check-recount", recount))
-        validation["repair_attempt"] = 1
-        if recount.returncode != 0:
-            return _reject(
-                worktree=worktree,
-                validation=validation,
-                message=(
-                    "patch does not apply cleanly after one recount repair attempt: "
-                    f"{check.stderr.strip()[:600] or recount.stderr.strip()[:600]}"
-                ),
-            )
-        apply_args.append("--recount")
-        validation["mode"] = "recount"
-
-    applied = _run([*apply_args, str(diff_path)], cwd=worktree)
-    validation["attempts"].append(_attempt_record("apply", applied))
-    if applied.returncode != 0:
-        return _reject(
-            worktree=worktree,
-            validation=validation,
-            message=f"git apply failed: {applied.stderr.strip()[:1000]}",
-        )
-
-    validation["status"] = "applied"
-    validation.setdefault("mode", "exact")
+    apply_error = apply_diff_strict(diff_path, worktree, validation)
+    if apply_error:
+        return _reject(ctx, worktree=worktree, validation=validation, message=apply_error)
 
     add_evidence(
         ctx,
         key="patch.applied",
         kind="source",
-        source="git-worktree",
+        source=copy_kind,
         summary=(
-            f"patch applied to {', '.join(patch.get('changed_existing_files', []))} "
+            f"patch applied to isolated copy {', '.join(touched)} "
             f"({validation['mode']})"
         ),
         weight_class="repository",
         artifact_path=diff_ref,
         detail={
             "worktree": str(worktree),
-            "files": patch.get("changed_existing_files", []),
+            "copy_kind": copy_kind,
+            "files": touched,
             "validation": validation,
         },
     )
 
+    lifecycle_state = _transition(
+        ctx,
+        PatchLifecycleState.APPLIED_TO_COPY,
+        expected=PatchLifecycleState.CANDIDATE_CREATED,
+        details={
+            "worktree": str(worktree),
+            "copy_kind": copy_kind,
+            "diff_ref": diff_ref,
+            "changed_existing_files": touched,
+            "repo_snapshot": snapshot,
+            "patch_validation": validation,
+        },
+    )
     ctx.emit(
         "apply_patch",
-        f"patch applied in worktree {worktree.name} ({validation['mode']})",
+        f"patch applied in isolated copy {worktree.name} ({validation['mode']})",
         worktree=str(worktree),
         mode=validation["mode"],
         repair_attempt=validation["repair_attempt"],
+        lifecycle_state=lifecycle_state,
     )
     return {
         "worktree_id": str(worktree),
         "applied_patch_ref": diff_ref,
         "patch_validation": validation,
+        "patch_lifecycle_state": lifecycle_state,
         "run_status": "verifying",
         "current_node": "apply_patch",
         **evidence_snapshot(ctx),
